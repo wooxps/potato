@@ -1,6 +1,6 @@
 <h1 align="center"><img src="assets/potato.svg" width="46" align="absmiddle" alt=""> Potato</h1>
 
-<p align="center"><strong>Will your app run on a potato?</strong></p>
+<p align="center"><strong>Turn “works on my machine” into “runs on a potato.”</strong></p>
 
 <p align="center">
   <a href="#install">Install</a> ·
@@ -9,9 +9,11 @@
   <a href="docs/integrations.md">Agents &amp; CI</a>
 </p>
 
-Potato tests how little memory and CPU your app needs. It repeats a task under tighter limits and checks for missing or incorrect output, even when the app reports success.
+Give your app a CPU and memory budget. You or your coding agent can optimize the code, then use Potato to check that it runs within budget and still produces the same output.
 
-In this Windows run, an AI agent changed one buffer size. Peak memory fell from **50.07 MiB to 2.13 MiB**. Potato verified that the CSV matched byte for byte.
+**Can you process a 48 MiB image with just 16 MiB of memory?**
+
+Our Windows test failed at 16 MiB. An AI agent switched to reading 64 KiB at a time. Peak memory dropped from **50.07 MiB to 2.13 MiB**, and Potato verified that the CSV matched byte for byte.
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="assets/demo-still.png">
