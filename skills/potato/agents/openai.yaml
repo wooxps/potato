@@ -1,0 +1,4 @@
+interface:
+  display_name: "Potato"
+  short_description: "Optimize software against real CPU and memory limits"
+  default_prompt: "Use $potato to profile this project, verify its behavior, and reduce resource use."

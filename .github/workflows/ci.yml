@@ -1,0 +1,77 @@
+name: Test and package
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            target: x86_64-pc-windows-msvc
+          - arch: x86
+            target: i686-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --target ${{ matrix.target }} --all-targets -- -D warnings
+      - run: cargo test --release --locked --target ${{ matrix.target }} -- --test-threads=1
+      - name: Build and check the Windows ZIP
+        shell: pwsh
+        run: |
+          ./scripts/package.ps1 -Target ${{ matrix.target }}
+          Expand-Archive -LiteralPath target/potato-windows-${{ matrix.arch }}.zip -DestinationPath target/check
+          $demo = ./target/check/bin/potato.exe demo --json | ConvertFrom-Json
+          if ($LASTEXITCODE -or !$demo.passed -or !$demo.output_checked -or $demo.profiles.Count -ne 3) {
+            throw 'Packaged demo failed'
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: potato-windows-${{ matrix.arch }}
+          path: target/potato-windows-${{ matrix.arch }}.zip
+          if-no-files-found: error
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --release --locked --no-run
+      - name: Package the Linux CLI
+        shell: bash
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --release --locked --target x86_64-unknown-linux-musl
+          tar -czf target/potato-linux-x86_64.tar.gz README.md INSTALL.md LICENSE docs skills \
+            assets/OFL.txt assets/potato.svg assets/report-*.png assets/mobile-*.png \
+            -C target/x86_64-unknown-linux-musl/release potato
+          mkdir "$RUNNER_TEMP/installed"
+          tar -xzf target/potato-linux-x86_64.tar.gz -C "$RUNNER_TEMP/installed"
+          test -x "$RUNNER_TEMP/installed/potato"
+      - name: Test the native build and extracted release as an unprivileged user
+        shell: bash
+        run: |
+          set -eu
+          export POTATO_CGROUP="/sys/fs/cgroup/potato-ci-$GITHUB_RUN_ID"
+          export TMPDIR="$RUNNER_TEMP/workloads"
+          mkdir "$TMPDIR"
+          sudo mkdir "$POTATO_CGROUP"
+          sudo mkdir "$POTATO_CGROUP/driver"
+          trap 'sudo rmdir "$POTATO_CGROUP/driver" "$POTATO_CGROUP"' EXIT
+          echo '+cpu +memory +pids' | sudo tee "$POTATO_CGROUP/cgroup.subtree_control"
+          sudo chown "$(id -u):$(id -g)" "$POTATO_CGROUP" "$POTATO_CGROUP/cgroup.procs" "$POTATO_CGROUP/cgroup.subtree_control" "$POTATO_CGROUP/cgroup.threads"
+          (
+            driver_pid=$BASHPID
+            echo "$driver_pid" | sudo tee "$POTATO_CGROUP/driver/cgroup.procs" >/dev/null
+            cargo test --release --locked -- --test-threads=1
+            export POTATO_TEST_BIN="$RUNNER_TEMP/installed/potato"
+            cargo test --release --locked --test cli -- --test-threads=1
+            "$POTATO_TEST_BIN" demo --json > "$RUNNER_TEMP/demo.json"
+          )
+          jq -e '.passed and .output_checked and (.profiles | length == 3) and
+            (.previous_profiles[2].cases[0].runs[0].problem | contains("OOM killer"))' "$RUNNER_TEMP/demo.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: potato-linux
+          path: target/potato-linux-x86_64.tar.gz

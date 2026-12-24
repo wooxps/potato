@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:">
+<meta name="generator" content="Potato">
+<title>Potato · Workload report</title>
+<style>
+/* {{OFL}} */
+@font-face {
+  font-family: Geist;
+  src: url(data:font/woff2;base64,{{GEIST}}) format("woff2");
+  font-weight: 100 900;
+}
+:root {
+  color-scheme: light dark;
+  --paper: light-dark(#fff, #101010);
+  --tint: light-dark(#fafafa, #191919);
+  --hover: light-dark(#f6f6f6, #202020);
+  --line: light-dark(#e8e8e8, #303030);
+  --ink: light-dark(#171717, #ededed);
+  --muted: light-dark(#666, #aaa);
+  --hatch: light-dark(#9b9b9b, #858585);
+  --good: light-dark(#087443, #57d79b);
+  --bad: light-dark(#c22b30, #ff8284);
+  --warn: light-dark(#945400, #ffbc5b);
+}
+:root:has(#theme:checked) { color-scheme: dark }
+@media (prefers-color-scheme: dark) {
+  :root:has(#theme:checked) { color-scheme: light }
+}
+* { box-sizing: border-box }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 14px/1.45 Geist, system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.012em;
+  overflow-wrap: anywhere;
+}
+h1, h2, p, dl, dd { margin: 0 }
+h1 { font-size: 32px; font-weight: 620; line-height: 1.2; letter-spacing: -.045em }
+h2 { font-size: 17px; font-weight: 600; letter-spacing: -.03em }
+strong, th { font-weight: 550 }
+small, dt, .muted, footer { color: var(--muted); font-size: 13px }
+code { font: 12px/1.6 Consolas, monospace }
+header { border-bottom: 1px solid var(--line) }
+main, .nav { width: min(880px, 100% - 64px); margin: auto }
+main { padding: 38px 0 }
+.row, .brand, .verdict, .state, .delta, .theme, .tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.row { justify-content: space-between; flex-wrap: wrap }
+.nav { height: 60px }
+.brand { font-size: 18px; font-weight: 650; letter-spacing: -.04em }
+.brand svg { width: 34px; height: 34px }
+.brand small { font-size: 14px; letter-spacing: -.015em; font-weight: 450 }
+.slash { width: 1px; height: 18px; background: var(--hatch); transform: rotate(20deg); opacity: .55; margin: 0 7px }
+.tools { gap: 16px }
+.theme {
+  width: 30px;
+  height: 30px;
+  justify-content: center;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  cursor: pointer;
+}
+.theme input { position: absolute; width: 1px; height: 1px; opacity: 0 }
+.theme:hover, summary:hover { background: var(--hover) }
+.theme:has(:focus-visible), summary:focus-visible { outline: 2px solid #0070f3; outline-offset: -2px }
+.icon { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round }
+.moon { color: light-dark(var(--ink), transparent) }
+.sun { color: light-dark(transparent, var(--ink)) }
+.good { color: var(--good) }
+.bad { color: var(--bad) }
+.warn { color: var(--warn) }
+.verdict {
+  font-size: 13px;
+  font-weight: 550;
+  border-radius: 100px;
+  padding: 5px 11px 5px 8px;
+  gap: 6px;
+  background: color-mix(in srgb, currentColor 9%, var(--paper));
+}
+.subtitle { color: var(--muted); margin-top: 8px }
+.subtitle strong { color: var(--ink); margin-left: 5px }
+.notice { margin-top: 8px; font-size: 13px }
+section { margin-top: 32px }
+section > .row { margin-bottom: 12px }
+.panel { border: 1px solid var(--line); border-radius: 11px; overflow: hidden }
+table { width: 100%; border-spacing: 0; text-align: right }
+th, td { padding: 14px 18px; border-bottom: 1px solid var(--line) }
+th:first-child { text-align: left }
+tbody tr:last-child > * { border: 0 }
+thead th, .labels {
+  background: var(--tint);
+  color: var(--muted);
+  font-weight: 450;
+  font-size: 13px;
+}
+thead th { padding-block: 10px }
+.measure { display: flex; align-items: center; gap: 24px }
+.measure span { min-width: 105px }
+.chart { display: grid; gap: 4px; flex: 1 }
+.chart i { height: 7px; border-radius: 2px }
+.key { display: inline-block; vertical-align: 1px; border-radius: 2px; margin-right: 6px; width: 10px; height: 10px }
+.before { background: repeating-linear-gradient(-45deg, var(--hatch) 0 1px, var(--line) 1px 3px) }
+.after { background: var(--ink) }
+.compare td { width: 17%; white-space: nowrap }
+.compare td:last-child { width: 15% }
+.delta { gap: 4px; justify-content: end; font-weight: 500 }
+.single { display: grid; grid-template-columns: repeat(3, 1fr); padding-block: 18px }
+.single div { padding-inline: 20px }
+.single div + div { border-left: 1px solid var(--line) }
+.single dd { margin-top: 5px; font-size: 21px; font-weight: 550; letter-spacing: -.03em }
+summary { list-style: none; cursor: pointer }
+summary::-webkit-details-marker { display: none }
+summary::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+  justify-self: end;
+  margin-right: 3px;
+}
+details[open] > summary::after { transform: translateY(2px) rotate(225deg) }
+.limit {
+  display: grid;
+  grid-template-columns: 1.1fr 1fr 1.1fr 1fr 1fr 14px;
+  align-items: center;
+  padding: 13px 18px;
+  gap: 6px;
+}
+.labels { padding-block: 10px }
+.limits > details { border-top: 1px solid var(--line) }
+.state { gap: 6px; font-weight: 500 }
+.notes { padding: 16px 18px; border-top: 1px solid var(--line); background: var(--tint); font-size: 13px }
+.notes + .notes { border-top-style: dashed }
+.notes p, .notes code { display: block; margin-top: 5px }
+.notes code { color: var(--muted) }
+.notes .metadata { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin-bottom: 12px }
+.case + .case { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 14px }
+.runs { margin-top: 10px }
+.runs th, .runs td { padding: 4px 2px; border: 0 }
+.runs th { white-space: nowrap }
+.runs th:first-child { padding-left: 0 }
+.runs th:last-child, .runs td:last-child { padding-right: 0 }
+.runs thead th { font-size: 12px; border-bottom: 1px solid var(--line) }
+.files { color: var(--muted); margin-top: 8px }
+footer { margin-top: 16px }
+footer summary, .files summary { display: flex; align-items: center; gap: 10px; width: fit-content }
+footer > details > summary { padding: 8px 0 }
+footer summary:hover, .files summary:hover { color: var(--ink); background: transparent }
+footer .notes { color: var(--ink); border-radius: 8px; border: 1px solid var(--line); margin-top: 8px }
+@media (max-width: 760px) {
+  main, .nav { width: calc(100% - 36px) }
+  .compare { table-layout: fixed }
+  .compare th:first-child { width: 30% }
+  .compare th:last-child { width: 20% }
+  .compare td { white-space: normal }
+  .chart { gap: 3px; max-width: 120px }
+  .chart i { height: 4px }
+  .key { width: 8px; height: 8px; margin-right: 4px }
+  .measure { display: block }
+  .measure span { display: block; min-width: 0; margin-bottom: 5px }
+  .single dd { overflow-wrap: normal }
+  th, td, .limit { padding-inline: 12px }
+  .single div { padding-inline: 12px }
+  .limit { grid-template-columns: 1.15fr .8fr 1fr 1fr 1fr 10px }
+}
+@media (max-width: 560px) {
+  .nav { height: 52px }
+  .theme { width: 34px; height: 34px }
+  .tools code { display: none }
+  main { padding: 24px 0 }
+  h1 { font-size: 25px }
+  .headline { flex-direction: column-reverse; align-items: flex-start; gap: 12px }
+  .verdict { padding: 3px 9px 3px 6px; font-size: 12px }
+  .subtitle, .notice, small { font-size: 12px }
+  section { margin-top: 24px }
+  h2 { font-size: 16px }
+  section > .row { margin-bottom: 8px }
+  table, .limit { font-size: 12px }
+  th, td { padding: 12px 5px }
+  th:first-child { padding-left: 10px }
+  th:last-child, td:last-child { padding-right: 10px }
+  thead th, .labels, dt { font-size: 11px }
+  .compare td, .compare th { overflow-wrap: normal }
+  .runs thead th { font-size: 11px }
+  .runs td { font-size: 12px }
+  .delta { gap: 1px }
+  .delta .icon, .state .icon { width: 13px; height: 13px }
+  .single { padding-block: 12px }
+  .single dd { font-size: 15px }
+  .single div { padding-inline: 9px }
+  .limit { padding: 12px 10px; gap: 3px; grid-template-columns: 1.2fr .74fr 1fr 1fr .94fr 10px }
+  .labels { padding-block: 9px }
+  .state { gap: 3px }
+  .notes { padding: 12px }
+}
+@media (max-width: 370px) {
+  main, .nav { width: calc(100% - 24px) }
+  th, td { padding-inline: 3px }
+  .limit, table { font-size: 11px }
+  .single dd { font-size: 13px }
+  .runs td, .runs thead th { font-size: 10px }
+  .runs { letter-spacing: -.02em }
+  .key { margin-right: 2px }
+  .limit { grid-template-columns: 1.1fr .71fr .95fr 1.1fr .86fr 9px }
+}
+.uncertain { color: var(--muted); font-size: 12px; white-space: normal; overflow-wrap: anywhere }
+.spark { width:100%; height:70px; background:var(--paper); border-bottom:1px solid var(--line) }
+.spark polyline { stroke:currentColor; fill:none; vector-effect:non-scaling-stroke; stroke-width:1.8 }
+.probes { margin-top:12px; border-top:1px solid var(--line) }
+.probes .row { padding:6px 0 0 }
+.cpu { color:light-dark(#2463cf,#8bb5ff) }
+.outside[open] { margin:10px 0; padding:10px 12px; background:var(--paper); border:1px solid var(--line); border-radius:6px }
+.observed { margin-top:9px; padding-top:4px; border-top:1px solid var(--line) }
+.observed strong, .observed code { color:var(--ink) }
+.observed p { font-size:12px }
+.files .row { margin:6px 0; font-size:12px }
+.files .runs th { white-space:normal }
+@media (max-width:560px) {
+  .compare th:last-child { width:24% }
+  .compare th:first-child { width:27% }
+  .uncertain { font-size:10px; letter-spacing:-.04em }
+}
+@media print {
+  :root, :root:has(#theme:checked) { color-scheme: light }
+  .theme, summary::after { display: none }
+  body { print-color-adjust: exact }
+  .panel, details { break-inside: avoid }
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="nav row">
+    <div class="brand">
+      {{LOGO}}
+      Potato <span class="slash"></span><small>Benchmark</small>
+    </div>
+    <div class="tools muted">
+      <code>{{VERSION}}</code>
+      <label class="theme" title="Switch theme">
+        <input id="theme" type="checkbox" aria-label="Switch theme">
+        <svg class="icon" viewBox="0 0 20 20" aria-hidden="true">
+          <path class="moon" d="M17.5 11A7.6 7.6 0 0 1 9 2.5a7.6 7.6 0 1 0 8.5 8.5Z"/>
+          <g class="sun"><circle cx="10" cy="10" r="3.5"/><path d="M10 1v2m0 14v2M1 10h2m14 0h2M4 4l1.3 1.3m9.4 9.4L16 16M4 16l1.3-1.3m9.4-9.4L16 4"/></g>
+        </svg>
+      </label>
+    </div>
+  </div>
+</header>
+<main>
+<!--RESULT-->
+</main>
+</body>
+</html>

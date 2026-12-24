@@ -1,0 +1,26 @@
+name: Potato
+description: Save a baseline or compare a second checkout under matching resource limits
+inputs:
+  phase:
+    description: baseline or test
+    required: true
+  directory:
+    description: Trusted project directory containing potato.toml
+    default: .
+  state:
+    description: Shared directory for both steps
+    default: ''
+  executable:
+    description: Path to the installed Potato CLI
+    default: potato
+runs:
+  using: composite
+  steps:
+    - shell: pwsh
+      env:
+        POTATO_STAGE: ${{ inputs.phase }}
+        POTATO_PROJECT: ${{ inputs.directory }}
+        POTATO_STATE: ${{ inputs.state }}
+        POTATO_BIN: ${{ inputs.executable }}
+      run: |
+        & "$env:GITHUB_ACTION_PATH/scripts/compare.ps1"
