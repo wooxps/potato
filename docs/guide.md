@@ -8,6 +8,15 @@ Run `potato demo` to generate a 48 MiB grayscale image and count the pixels at e
 
 To skip installation, use `cargo run --release --locked -- demo` from a source checkout or `.\bin\potato.exe demo` from an extracted Windows package.
 
+The README animation illustrates a separate run with a Rust image processor. An agent changed its read buffer from 48 MiB to 64 KiB between `potato baseline` and `potato test --strict`. The built-in demo includes both versions so you can try the comparison without an agent. Your measurements will vary.
+
+<picture>
+  <source media="(max-width: 540px) and (prefers-color-scheme: dark)" srcset="../assets/mobile-dark.png">
+  <source media="(max-width: 540px)" srcset="../assets/mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/report-dark.png">
+  <img src="../assets/report-light.png" width="800" alt="Example Windows demo report. Peak memory dropped from 50.62 to 2.48 MiB. The streaming version passed all three limits. Timing was inconclusive.">
+</picture>
+
 ## Test a command
 
 Everything after `--` belongs to the program. This PowerShell example fails if the command stops printing `ready`.

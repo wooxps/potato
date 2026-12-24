@@ -17,7 +17,7 @@ try {
     (Get-FileHash "$stage\bin\potato.exe").Hash | Set-Content "$stage\bin\sha256.txt" -Encoding ascii
     Copy-Item -LiteralPath 'skills' -Destination $stage -Recurse
     Copy-Item -LiteralPath 'scripts\install.ps1' -Destination "$stage\scripts"
-    foreach ($name in 'OFL.txt','potato.svg','report-light.png','report-dark.png','mobile-light.png','mobile-dark.png') {
+    foreach ($name in 'OFL.txt','potato.svg','demo.gif','demo-still.png','report-light.png','report-dark.png','mobile-light.png','mobile-dark.png') {
         Copy-Item -LiteralPath "assets\$name" -Destination "$stage\assets"
     }
     Copy-Item -LiteralPath 'docs' -Destination $stage -Recurse

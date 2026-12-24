@@ -11,13 +11,11 @@
 
 Potato tests how little memory and CPU your app needs. It repeats a task under tighter limits and checks for missing or incorrect output, even when the app reports success.
 
-Reading an image in chunks cut peak memory from **50.62 MiB to 2.48 MiB** in the demo. The output matched byte for byte.
+In this Windows run, an AI agent changed one buffer size. Peak memory fell from **50.07 MiB to 2.13 MiB**. Potato verified that the CSV matched byte for byte.
 
 <picture>
-  <source media="(max-width: 540px) and (prefers-color-scheme: dark)" srcset="assets/mobile-dark.png">
-  <source media="(max-width: 540px)" srcset="assets/mobile-light.png">
-  <source media="(prefers-color-scheme: dark)" srcset="assets/report-dark.png">
-  <img src="assets/report-light.png" width="800" alt="Windows demo report. Peak memory dropped from 50.62 to 2.48 MiB. The streaming version passed all three limits. Timing was inconclusive.">
+  <source media="(prefers-reduced-motion: reduce)" srcset="assets/demo-still.png">
+  <img src="assets/demo.gif" width="800" alt="Illustrated agent workflow. The image processor fails at 16 MiB. An agent switches to 64 KiB reads and runs potato test --strict. All three limits pass with an identical CSV.">
 </picture>
 
 ## Install
