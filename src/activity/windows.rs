@@ -204,8 +204,10 @@ fn parse(mut data: &[u8], dir: &std::path::Path, batch: &mut Batch) {
             break;
         }
         let wide: Vec<_> = data[12..12 + size]
-            .chunks_exact(2)
-            .map(|s| u16::from_le_bytes([s[0], s[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| u16::from_le_bytes(pair))
             .collect();
         let path = dir.join(OsString::from_wide(&wide));
         match word(4) {

@@ -292,7 +292,7 @@ fn render(hwnd: HWND) -> Result<String> {
             );
             let data = std::slice::from_raw_parts(pixels.cast::<u8>(), bytes);
             ensure!(
-                data.chunks_exact(4).any(|p| p[..3] != data[..3]),
+                data.as_chunks::<4>().0.iter().any(|p| p[..3] != data[..3]),
                 "Empty or solid window. Visual comparison unavailable"
             );
             Ok(format!("{width}x{height}:{}", crate::plan::hash(data)))

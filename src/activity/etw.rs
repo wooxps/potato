@@ -330,8 +330,10 @@ fn decode(
     let wide = |at| -> Option<String> {
         let buf: Vec<_> = data
             .get(at..)?
-            .chunks_exact(2)
-            .map(|s| u16::from_le_bytes([s[0], s[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| u16::from_le_bytes(pair))
             .take_while(|&c| c != 0)
             .collect();
         String::from_utf16(&buf).ok()
