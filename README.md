@@ -1,6 +1,6 @@
 <h1 align="center"><img src="assets/potato.svg" width="46" align="absmiddle" alt=""> Potato</h1>
 
-<p align="center"><strong>Turn “works on my machine” into “runs on a potato.”</strong></p>
+<p align="center"><strong>Build apps that run on anything. Even a potato.</strong></p>
 
 <p align="center">
   <a href="#install">Install</a> ·
@@ -9,7 +9,7 @@
   <a href="docs/integrations.md">Agents &amp; CI</a>
 </p>
 
-Give your app a CPU and memory budget. You or your coding agent can optimize the code, then use Potato to check that it runs within budget and still produces the same output.
+Potato lets you test your app with less CPU and memory. Optimize it yourself or with a coding agent, then run the same test to check that the output still matches.
 
 **Can you process a 48 MiB image with just 16 MiB of memory?**
 
