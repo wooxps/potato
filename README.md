@@ -61,6 +61,10 @@ Use test data. Potato repeats the command and leaves external file changes in pl
 
 Open `.potato/quick/report.html` to see which limits passed and [what Potato checked](docs/guide.md#automatic-file-checks).
 
+Add [`--deep`](docs/guide.md#deep-mode) to check decoded outputs and see which functions did the most work. Open `report.card.html` to save a PNG of the result.
+
+Have a folder of test files? [Turn them into separate benchmarks](docs/guide.md#test-a-folder) and see which ones got faster, used more memory or stopped working.
+
 ---
 
 Source-available under [MIT with the Commons Clause](LICENSE).

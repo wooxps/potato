@@ -171,6 +171,105 @@ fn fixture_worker() {
             }
             println!("Done");
         }
+        "structured" => {
+            let value = fs::read_to_string("implementation").unwrap();
+            fs::write(
+                dir.join("data.any"),
+                serde_json::to_vec(&serde_json::json!({"nonce":process::id(),"nested":[value]}))
+                    .unwrap(),
+            )
+            .unwrap();
+        }
+        #[cfg(windows)]
+        "pipe-input" => {
+            let input = env::var("POTATO_DISK_INPUT").unwrap();
+            assert_eq!(fs::read(input).unwrap(), fs::read("fixture").unwrap());
+            fs::write(dir.join("ok"), "read").unwrap();
+        }
+        "disk" => {
+            use std::{
+                io::{Read, Write},
+                net::TcpStream,
+            };
+            let url = env::var("POTATO_DISK_URL").unwrap();
+            let (addr, path) = url
+                .strip_prefix("http://")
+                .unwrap()
+                .split_once('/')
+                .unwrap();
+            let request = |method: &str, file: &str, body: &str| {
+                let mut stream = TcpStream::connect(addr).unwrap();
+                let payload = format!(
+                    "{method} /{path}/{file} HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(payload.as_bytes()).unwrap();
+                let mut response = String::new();
+                stream.read_to_string(&mut response).unwrap();
+                response
+            };
+            assert!(request("GET", "input", "").ends_with("expected value"));
+            assert!(request("PUT", "report", "payload").is_empty());
+            assert!(request("PUT", "report", "payload").starts_with("HTTP/1.1 201"));
+            assert!(request("GET", "report", "").ends_with("payload"));
+            assert!(request("PUT", "huge", &"x".repeat(1024)).starts_with("HTTP/1.1 507"));
+            assert!(request("GET", "../secret", "").starts_with("HTTP/1.1 404"));
+        }
+        "grow" => {
+            let grow = fs::read_to_string("implementation").unwrap() == "grow";
+            thread::sleep(Duration::from_millis(90));
+            let buf = vec![7u8; if grow { 16 << 20 } else { 1024 }];
+            thread::sleep(Duration::from_millis(100));
+            std::hint::black_box(&buf);
+            fs::write(dir.join("result"), "identical").unwrap();
+        }
+        "vary-content" => {
+            let mut bytes = vec![0u8; 256];
+            bytes[128..132].copy_from_slice(&process::id().to_be_bytes());
+            match fs::read_to_string("implementation").unwrap().as_str() {
+                "short" => bytes.truncate(120),
+                "changed" => bytes[253] = 99,
+                _ => {}
+            }
+            fs::write(dir.join("result"), bytes).unwrap();
+        }
+        "renamed" => {
+            fs::write(
+                dir.join(format!("export-{}", process::id())),
+                fs::read("implementation").unwrap(),
+            )
+            .unwrap();
+        }
+        "get-fixture" => {
+            use std::{
+                io::{Read, Write},
+                net::TcpStream,
+            };
+            let url = env::var("POTATO_URL").unwrap();
+            let (address, key) = url
+                .strip_prefix("http://")
+                .unwrap()
+                .split_once('/')
+                .unwrap();
+            for expected in [16, 1024] {
+                let mut socket = TcpStream::connect(address).unwrap();
+                write!(socket, "GET /{key} HTTP/1.1\r\nHost: {address}\r\n\r\n").unwrap();
+                let mut buf = Vec::new();
+                socket.read_to_end(&mut buf).unwrap();
+                let offset = buf.windows(4).position(|b| b == b"\r\n\r\n").unwrap() + 4;
+                assert_eq!(buf[offset..], vec![7; expected]);
+                if expected == 1024 {
+                    fs::write(dir.join("out"), &buf[offset..]).unwrap();
+                }
+            }
+        }
+        "read-paced" => {
+            use std::io::Read;
+            let mut bytes = vec![];
+            std::io::stdin().read_to_end(&mut bytes).unwrap();
+            assert_eq!(bytes.len(), 1024);
+            fs::write(dir.join("out"), bytes).unwrap();
+        }
         "vary" => {
             if !fs::read("implementation").unwrap().is_empty() {
                 fs::write(dir.join("vary"), process::id().to_string()).unwrap();
@@ -461,6 +560,8 @@ type message
         &d,
         &[
             "init",
+            "--ceiling-mib",
+            "256",
             "--exact",
             "--repeat",
             "1",
@@ -491,7 +592,7 @@ fn exact_stdout_mismatch_fails_even_when_the_process_succeeds() {
     fs::write(&input, "first").unwrap();
     shell(
         &d,
-        &["init", "--exact", "--repeat", "1"],
+        &["init", "--ceiling-mib", "256", "--exact", "--repeat", "1"],
         "type message",
         "cat message",
     );
@@ -876,7 +977,15 @@ fn quick_run_history_and_report_work_without_a_saved_suite() {
     let d = tempdir().unwrap();
     shell(
         &d,
-        &["test", "--repeat", "1", "--memory", "128"],
+        &[
+            "test",
+            "--ceiling-mib",
+            "256",
+            "--repeat",
+            "1",
+            "--memory",
+            "128",
+        ],
         "echo ok",
         "echo ok",
     );
@@ -1024,4 +1133,199 @@ mod linux {
         assert!(error["error"].as_str().unwrap().contains("require Windows"));
         assert!(!d.path().join("started").exists());
     }
+}
+
+#[test]
+fn recognizes_stable_regions_and_varying_names() {
+    let d = suite("vary-content", "stdout='ignore'");
+    let config = d.path().join("potato.toml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config)
+            .unwrap()
+            .replace("repeat=1", "repeat=3"),
+    )
+    .unwrap();
+    exec(&d, &["baseline", "--memory", "128"], 0);
+    exec(&d, &["test", "--memory", "128"], 0);
+    for (mode, reason) in [("short", "length changed"), ("changed", "Stable region")] {
+        fs::write(d.path().join("implementation"), mode).unwrap();
+        let bad = exec(&d, &["test", "--memory", "128"], 1);
+        assert!(
+            bad["current"]["cases"][0]["runs"][0]["problem"]
+                .as_str()
+                .unwrap()
+                .contains(reason)
+        );
+    }
+    let d = suite("renamed", "stdout='ignore'");
+    exec(&d, &["baseline", "--memory", "128"], 0);
+    exec(&d, &["test", "--memory", "128"], 0);
+    fs::write(d.path().join("implementation"), "bad").unwrap();
+    let bad = exec(&d, &["test", "--memory", "128"], 1);
+    assert!(
+        bad["current"]["cases"][0]["runs"][0]["problem"]
+            .as_str()
+            .unwrap()
+            .contains("varying filename")
+    );
+}
+
+#[test]
+fn discovers_inputs_and_examples_without_executing_project_code() {
+    let d = tempdir().unwrap();
+    let dir = d.path().join("fixtures");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("one no extension"), "alpha").unwrap();
+    fs::write(dir.join("two.unknown"), "beta").unwrap();
+    fs::write(dir.join("ignored"), "private").unwrap();
+    fs::write(d.path().join(".gitignore"), "fixtures/ignored\n").unwrap();
+    fs::write(
+        d.path().join("README"),
+        "$ widget transform fixtures/two.unknown\n$ widget --help > marker\n",
+    )
+    .unwrap();
+    let info = exec(&d, &["inspect"], 0);
+    assert_eq!(info["suggestions"]["examples"].as_array().unwrap().len(), 1);
+    assert_eq!(info["suggestions"]["inputs"].as_array().unwrap().len(), 2);
+    assert!(!d.path().join("marker").exists());
+    let plan = exec(
+        &d,
+        &[
+            "init",
+            "--inputs",
+            "auto",
+            "--ceiling-mib",
+            "128",
+            "--",
+            "widget",
+            "{input}",
+        ],
+        0,
+    );
+    assert_eq!(
+        plan["workload"][0]["command"][1],
+        "./fixtures/one no extension"
+    );
+    assert_eq!(plan["workload"].as_array().unwrap().len(), 2);
+    let expanded = exec(
+        &d,
+        &[
+            "--config",
+            "another.toml",
+            "init",
+            "--inputs",
+            "fixtures/*",
+            "--",
+            "widget",
+            "{input}",
+        ],
+        0,
+    );
+    assert_eq!(plan["workload"], expanded["workload"]);
+}
+
+#[test]
+fn throttles_and_interrupts_only_the_requested_fixture() {
+    for (mode, config) in [
+        (
+            "get-fixture",
+            "conditions={http_file='input',http_kib_s=16,http_delay_ms=15,http_cut_after=16}",
+        ),
+        ("read-paced", "stdin='input'\nconditions={stdin_kib_s=16}"),
+    ] {
+        let d = suite(mode, &format!("stdout='ignore'\noutputs=['out']\n{config}"));
+        fs::write(d.path().join("input"), [7; 1024]).unwrap();
+        let r = exec(&d, &["test", "--memory", "128"], 0);
+        assert!(r["workloads"][0]["current"]["elapsed_ms"].as_u64().unwrap() >= 60);
+        assert_eq!(r["workloads"][0]["lowest_pass"]["memory_mib"], 128);
+        fs::write(d.path().join("input"), "changed").unwrap();
+        exec(&d, &["test", "--memory", "128"], 2);
+    }
+}
+
+#[test]
+fn exports_private_cards_and_rejects_missing_regression_reference() {
+    let d = suite("export", "stdout='ignore'");
+    exec(&d, &["test", "--fail-on-regression"], 2);
+    exec(&d, &["test", "--memory", "128"], 0);
+    let card = d.path().join(".potato/report.card.svg");
+    let public = fs::read_to_string(&card).unwrap();
+    assert!(!public.contains("Check") && !public.contains("result.any"));
+    exec(&d, &["report", "--title", "A </script> & B"], 0);
+    let svg = fs::read_to_string(&card).unwrap();
+    assert!(svg.contains("A &lt;/script&gt; &amp; B") && !svg.contains("</script>"));
+    assert!(d.path().join(".potato/report.card.html").is_file());
+}
+#[test]
+fn memory_regression_can_fail_ci_with_all_profiles_passing() {
+    let d = suite("grow", "stdout='ignore'");
+    let config = d.path().join("potato.toml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config)
+            .unwrap()
+            .replace("repeat=1", "repeat=3"),
+    )
+    .unwrap();
+    exec(&d, &["baseline", "--memory", "128"], 0);
+    fs::write(d.path().join("implementation"), "grow").unwrap();
+    let r = exec(&d, &["test", "--memory", "128", "--fail-on-regression"], 1);
+    assert_eq!(r["regression_gate"], true);
+    assert_eq!(r["workloads"][0]["current"]["passed"], true);
+    assert_eq!(r["workloads"][0]["lowest_pass"]["memory_mib"], 128);
+    assert!(
+        r["workloads"][0]["regressions"]
+            .as_array()
+            .unwrap()
+            .contains(&Value::from("Memory increased"))
+    );
+    assert!(r["workloads"][0]["spike"]["growth_bytes"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn deep_baseline_learns_volatile_fields_and_preserves_stable_ones() {
+    let d = suite("structured", "stdout='ignore'");
+    let config = d.path().join("potato.toml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config)
+            .unwrap()
+            .replace("repeat=1", "repeat=3"),
+    )
+    .unwrap();
+    let r = exec(&d, &["test", "--deep", "--memory", "128"], 0);
+    assert_eq!(r["deep"][0]["name"], "Check <output>");
+    let html = fs::read_to_string(d.path().join(".potato/report.html")).unwrap();
+    assert!(html.contains("Deep profile") && html.contains("1 stable fields, 1 variable"));
+    fs::write(d.path().join("implementation"), "wrong").unwrap();
+    let failed = exec(&d, &["test", "--memory", "128"], 1);
+    assert!(
+        failed["current"]["cases"][0]["runs"][0]["problem"]
+            .as_str()
+            .unwrap()
+            .contains("Decoded JSON")
+    );
+}
+
+#[test]
+fn virtual_disk_retries_and_rejects_overflow() {
+    let d = suite(
+        "disk",
+        "stdout='ignore'\noutputs=['disk/report']\nconditions={virtual_disk=true,disk_capacity_kib=1,disk_kib_s=64,disk_latency_ms=3,disk_cut_after=2,http_file='fixture'}",
+    );
+    let result = exec(&d, &["test", "--memory", "128"], 0);
+    assert!(result["current"]["cases"][0]["runs"][0]["files"]["disk/report"].is_string());
+}
+
+#[cfg(windows)]
+#[test]
+fn paced_windows_path_reads_without_a_service() {
+    let d = suite(
+        "pipe-input",
+        "stdout='ignore'\noutputs=['ok']\nconditions={virtual_disk=true,disk_kib_s=128,http_file='fixture'}",
+    );
+    fs::write(d.path().join("fixture"), [5; 16384]).unwrap();
+    let r = exec(&d, &["test", "--memory", "128"], 0);
+    assert!(r["workloads"][0]["current"]["elapsed_ms"].as_u64().unwrap() >= 120);
 }

@@ -67,6 +67,23 @@ impl Drop for Job {
 }
 
 impl Job {
+    pub fn constrain(&self, c: &crate::conditions::Conditions) -> Result<()> {
+        if let Some(rate) = c.disk_kib_s
+            && !c.virtual_disk
+        {
+            use std::os::unix::fs::MetadataExt;
+            let dev = fs::metadata(".")?.dev();
+            let device = format!("{}:{}", libc::major(dev), libc::minor(dev));
+            let bps = rate * 1024;
+            fs::OpenOptions::new()
+                .write(true)
+                .open(self.dir.join("io.max"))
+                .context("Enable the io controller in the delegated cgroup")?
+                .write_all(format!("{device} rbps={bps} wbps={bps}").as_bytes())
+                .context("Cannot enforce disk limit on the project device")?;
+        }
+        Ok(())
+    }
     pub fn new(b: &Budget) -> Result<Self> {
         let parent = if let Some(p) = env::var_os("POTATO_CGROUP") {
             PathBuf::from(p)

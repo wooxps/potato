@@ -15,7 +15,7 @@ fn tools(run: bool) -> Value {
     for (name, description) in [
         (
             "potato_inspect",
-            "List detected test commands without starting them",
+            "List test runners, local fixtures and untrusted examples. Review examples before use. Nothing is executed.",
         ),
         (
             "potato_results",
@@ -28,24 +28,25 @@ fn tools(run: bool) -> Value {
     if run {
         items.push(json!({"name":"potato_test","description":"Run the reviewed, frozen local suite. May execute project code multiple times.",
             "inputSchema":{"type":"object","properties":{
-                "memory_mib":{"type":"integer","minimum":8,"maximum":plan::MAX_MEMORY_MIB},
+                "deep":{"type":"boolean","description":"Run extra profiling passes"},"memory_mib":{"type":"integer","minimum":8,"maximum":plan::MAX_MEMORY_MIB},
                 "cpu_percent":{"type":"integer","minimum":1,"maximum":100}
             },"additionalProperties":false}}));
     }
     json!({"tools":items})
 }
 
-fn summary(r: Report) -> Value {
+fn summary(mut r: Report) -> Value {
+    r.analyze();
     let row = |t: &crate::suite::Trial| {
         json!({
             "budget":t.budget,"passed":t.ok(),"peak_bytes":t.peak(),"elapsed_ms":t.time(),
             "workloads":t.cases.iter().map(|c|json!({"name":c.name,"checks":c.checks,"note":c.note,
-            "external":c.outside,"watcher":c.runs.first().map(|r|r.activity.source),
+            "external":c.outside,"conditions":c.runs.first().map(|s|&s.conditions),"watcher":c.runs.first().map(|r|r.activity.source),
             "partial":c.runs.iter().any(|s|s.activity.partial),
                 "error":c.runs.iter().find_map(|s|s.problem.as_ref())})).collect::<Vec<_>>()
         })
     };
-    json!({"passed":r.passed,"summary":r.summary,"output_checked":r.output_checked,"timing":r.timing,
+    json!({"passed":r.passed,"summary":r.summary,"workloads":r.workloads,"deep":r.deep,"output_checked":r.output_checked,"timing":r.timing,
         "baseline":row(&r.baseline),"current":row(&r.current),
         "previous_profiles":r.previous_profiles.iter().map(row).collect::<Vec<_>>(),
         "profiles":r.profiles.iter().map(row).collect::<Vec<_>>(),"diagnoses":r.diagnoses})
@@ -65,7 +66,9 @@ fn call(cli: &Cli, run: bool, params: &Value) -> Result<Value> {
         "This tool accepts no arguments"
     );
     match name {
-        "potato_inspect" => Ok(json!({"detected":plan::discover(),"config":cli.config.is_file()})),
+        "potato_inspect" => Ok(
+            json!({"detected":plan::discover(),"suggestions":crate::discovery::inspect(),"config":cli.config.is_file()}),
+        ),
         "potato_history" => Ok(serde_json::to_value(history::read(&crate::results_dir(
             cli,
         ))?)?),
@@ -87,6 +90,12 @@ fn call(cli: &Cli, run: bool, params: &Value) -> Result<Value> {
                 .args(["test", "--json", "--strict", "--require-baseline"]);
             if let Some(args) = args {
                 for (key, value) in args {
+                    if key == "deep" {
+                        if value.as_bool().context("deep requires a boolean")? {
+                            cmd.arg("--deep");
+                        }
+                        continue;
+                    }
                     let flag = match key.as_str() {
                         "memory_mib" => "--memory",
                         "cpu_percent" => "--cpu",

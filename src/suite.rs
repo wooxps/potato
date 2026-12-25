@@ -123,6 +123,12 @@ impl Baseline {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Report {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deep: Vec<crate::profile::Profile>,
+    #[serde(default)]
+    pub workloads: Vec<crate::insights::ResultRow>,
+    #[serde(default)]
+    pub regression_gate: bool,
     pub schema: u32,
     pub engine: String,
     pub workload_hash: String,
@@ -163,7 +169,14 @@ fn establish(c: &mut Case, w: &Workload) {
         Stdout::Auto => stable && first.stdout_sha256.is_some(),
         Stdout::Ignore => false,
     };
-    if !stable && w.stdout == Stdout::Auto {
+    let semantics = crate::content::learn(&c.runs);
+    let decoded_stdout = semantics
+        .get(crate::content::STDOUT)
+        .is_some_and(|rule| rule.equivalent());
+    if w.stdout == Stdout::Auto && decoded_stdout {
+        c.compare_stdout = false;
+    }
+    if !decoded_stdout && !stable && w.stdout == Stdout::Auto {
         c.note = Some("Baseline stdout varied. Skipped the full stdout comparison.".into());
     }
     if c.compare_stdout && first.stdout_sha256.is_some() {
@@ -184,10 +197,39 @@ fn establish(c: &mut Case, w: &Workload) {
     }
     match crate::outputs::Contract::learn(&c.runs, w) {
         Ok(rules) => {
+            for (name, rule) in &rules.decoded {
+                let label = if name == crate::content::STDOUT {
+                    "stdout"
+                } else {
+                    name
+                };
+                c.checks.push(format!("{} · {}", label, rule.label()));
+            }
+            if rules.binary_stdout.is_some() {
+                c.checks
+                    .push("Stable size or regions of binary stdout".into());
+            }
             if !rules.exact.is_empty() {
                 c.checks.push(format!("{} file hashes", rules.exact.len()));
             }
             let variable = rules.nonempty.len() + rules.present.len();
+            if !rules.stable.is_empty() {
+                c.checks.push(format!(
+                    "{} variable outputs with stable size or regions",
+                    rules.stable.len()
+                ));
+            }
+            if !rules.patterns.is_empty() {
+                c.checks
+                    .push(format!("{} filename patterns", rules.patterns.len()));
+            }
+            if !rules.renamed.is_empty() {
+                c.checks.push(format!(
+                    "{} hashes across changing filenames",
+                    rules.renamed.len()
+                ));
+            }
+            let variable = variable - rules.stable.len();
             if variable > 0 {
                 c.checks
                     .push(format!("{variable} variable outputs (presence only)"));
@@ -224,8 +266,18 @@ pub(crate) fn compare(sample: &mut Sample, reference: &Case, max_slowdown: Optio
     if let Some(rules) = &reference.outputs
         && let Err(e) = rules.compare(first, sample)
     {
-        sample.fail(e.to_string());
+        if let Some(reason) = sample
+            .problem
+            .as_mut()
+            .filter(|s| s.starts_with("Verifier failed"))
+        {
+            reason.push_str(&format!(". {e}"));
+        } else {
+            sample.fail(e.to_string());
+        }
     }
+    sample.signatures.clear();
+    sample.binary_stdout = None;
     if let Err(e) = sample.activity.compare(&reference.outside) {
         sample.fail(e.to_string());
     }
@@ -492,7 +544,10 @@ impl Engine<'_> {
         } else {
             vec![]
         };
-        Ok(Report {
+        let mut report = Report {
+            deep: vec![],
+            workloads: vec![],
+            regression_gate: false,
             schema: 1,
             timing: timing(false),
             cpu_timing: timing(true),
@@ -514,6 +569,8 @@ impl Engine<'_> {
             strict,
             search: search.is_some(),
             max_slowdown: self.max_slowdown,
-        })
+        };
+        report.analyze();
+        Ok(report)
     }
 }

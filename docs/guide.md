@@ -57,13 +57,52 @@ potato history
 
 The report pairs limits only when the memory, CPU and slowdown policy match. A dash means there’s no comparable measurement.
 
-`potato inspect` only reads project markers. `potato init` without a command creates a suite when exactly one runner is detected. Discovery covers Cargo, npm, pnpm, Yarn, pytest, Go, .NET and Make. Review the command and build dependencies first. A test runner's overhead, compilation and subprocesses count toward its budget. To measure just the app, build it first and run the release binary directly.
+`potato inspect` reads project markers, documentation examples and sample paths. It never runs those commands. Treat examples as untrusted project text. `potato init` without a command creates a suite when exactly one runner is detected. Discovery covers Cargo, npm, pnpm, Yarn, pytest, Go, .NET and Make. Review the command and build dependencies first. A test runner's overhead, compilation and subprocesses count toward its budget. To measure just the app, build it first and run the release binary directly.
 
 A first `potato test` with a suite creates its baseline if absent. With no suite or explicit command it can run a single detected test runner as a quick check. Use `--config name.toml --state .potato/name` to keep suites separate.
+
+## Test a folder
+
+```powershell
+potato inspect
+potato init --inputs "fixtures/*" -- .\converter.exe "{input}" "{out}/result"
+potato baseline
+potato test --fail-on-regression
+```
+
+Each input gets its own workload and a pinned hash. The command stays the same across runs. Use `--stdin "{input}"` for standard input or `--http-file "{input}"` for a downloadable fixture. Use `--inputs auto` to pick up files in examples, samples, fixtures, inputs, datasets, corpus and testdata directories. Inspect the generated `potato.toml` before running it. Choose disposable data and pass the input as an argument to a fixed program. Avoid interpolating filenames into shell scripts.
+
+Discovery respects project ignore files and skips hidden folders, symlinks and dependency or build directories. It scans up to eight levels, 10,000 entries for automatic discovery and 50,000 for a glob. A suite can have up to 64 workloads. Use a narrower glob for large collections. The same suggestions appear in the MCP inspect tool.
+
+## Deep mode
+
+```powershell
+potato test --deep -- .\my-app.exe sample "{out}/result"
+```
+
+For a saved suite, use `potato baseline --deep` to learn content checks. Run `potato test --deep` after a change. A plain `potato test` still enforces checks from a deep baseline. Adding `--deep` to an existing byte-based baseline keeps its original checks. To learn new comparisons, record a separate reviewed baseline.
+
+### What gets checked
+
+Potato inspects stdout and regular files in the private output folder by content. It tries to decode recognized images and compares pixel hashes, dimensions and color type. Auto-discovered single images in supported formats can pass after a compression change. For containers that can hold multiple images, the first decoded image supplements byte checks. Explicit `outputs` and exact stdout still require identical bytes. Unknown formats use the normal hash and region checks. External files stay on the normal file watcher.
+
+For JSON objects and arrays, Potato compares structure, field types and values. Object key order and whitespace can change. With three or more reference runs it keeps stable values and allows changing fields, such as timestamps. Arrays retain their order. Large structures use a whole-document digest. A wrong value that already varies in the baseline can escape detection. Add a verifier for domain rules, metadata or exact numeric representations.
+
+Decoding is bounded. Potato inspects up to 64 private files of at most 16 MiB each, up to 32 MiB total. The decoded pixel budget is 64 MiB per image and 128 MiB per run. JSON parsing covers up to 256 KiB per document. Review the reported checks for actual coverage.
+
+### Where time and memory went
+
+Deep mode runs extra diagnostics after benchmarking. Those measurements stay out of the timing verdicts. The workload can write files again, so use disposable data. See **Deep profile** in the report or `deep[]` in JSON and MCP results.
+
+- **Windows** samples active threads in the job and resolves functions and lines using local symbols. Keep matching PDBs next to binaries. For Rust, enable release debug information and disable symbol stripping in your benchmark build. A private memory region growing during a sample does not identify a heap call. For allocation stacks Potato also attempts a process-specific, circular 64 MiB ETL trace when the Windows Performance Toolkit is installed in its standard location. That capture needs tracing permissions. Open the ETL in Windows Performance Analyzer. Keep traces private.
+- **Linux** uses `/usr/bin/valgrind` when installed. Callgrind ranks instruction counts by function and line. Massif reports allocation sites in the peak heap snapshot. Both passes run under the control budget. Instrumentation can exceed tight time or memory limits. Install matching debug symbols for useful names.
+- Short tasks can finish before a sample lands. Missing tools, differing diagnostic results and unavailable samples appear in the report. The benchmarks still run.
 
 ## Automatic file checks
 
 Potato watches for files created, modified or renamed outside `{out}`. An old file must be written again. Stable contents get a hash check. Changing outputs get a fresh-write and, where appropriate, nonempty check. If names vary across the baseline, Potato can learn a pattern such as `frame-*.png` and check the count and stable hashes. Files that disappear by the end are ignored. A name that stays fixed during measurement remains an exact requirement.
+
+With at least three observations, Potato also learns consistent lengths and stable regions of changing files or binary stdout. It samples eight regions including both ends. For varying lengths, only the end regions qualify. When filenames in `{out}` change, recurring content hashes still have to appear the same number of times. Numbered filenames can also share checks for counts and stable content regions. These checks catch many truncations and substitutions. They cannot establish whether the original output was correct or detect every change in an unchecked region. Use a verifier for content rules.
 
 Expand **External files** in a run. In JSON, see `cases[].outside` for learned rules and `runs[].activity` for observations. Project, temp and home folders are abbreviated. Review filenames before sharing.
 
@@ -135,9 +174,45 @@ The experimental Windows recorder captures left-click locations and timing, wind
 
 For a startup probe alone use `potato test --window-ms 500 -- .\bin\app.exe`. This measures the first responsive window and a short hold period. Apps using custom input handling, drag gestures, elevated or existing single-instance windows may need a dedicated test driver. For an exact Windows visual check, add `visual = true` to a window workload or run `potato test --window-ms 500 --visual -- .\bin\app.exe`. Potato asks the app to draw the final client area into memory and saves only a hash and dimensions. Animated content, scaling changes, GPU surfaces and solid-color windows may produce unstable or unavailable results. Use a verifier for semantic comparisons.
 
+## Slow input and unreliable downloads
+
+```powershell
+potato test --stdin fixtures/data --stdin-kib-s 256 -- .\reader.exe
+potato test --http-file fixtures/data --http-delay-ms 200 --http-kib-s 128 --http-cut-after 1024 -- .\client.exe "{url}"
+```
+
+The first command feeds a pinned file into stdin at 256 KiB/s. The second serves one pinned file on a temporary loopback HTTP endpoint. Use `{url}` or read `POTATO_URL` in the app. A GET must reach the server. With `--http-cut-after`, the first download ends early and a retry can fetch the whole file. Choose a byte count smaller than the file. The server handles one request at a time, up to 64 connections per run. No external service is contacted by the fixture server.
+
+For a saved workload, use e.g. `conditions = { http_file = "fixtures/data", http_kib_s = 128, http_delay_ms = 200, http_cut_after = 1024 }`. Add conditions before recording the baseline. They apply to both controls and all profiles.
+
+- `--upload-kib-s` on Windows sets the [job's outbound bandwidth cap](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_net_rate_control_information). Nested jobs may prevent it.
+- Without `--virtual-disk`, `--disk-kib-s` on Linux sets [cgroup v2 io.max](https://docs.kernel.org/admin-guide/cgroup-v2.html#io) for reads and writes on the project's block device. This needs the delegated io controller and a supported device. Cached reads may bypass the device. Windows [doesn't support job I/O rate caps on current versions](https://learn.microsoft.com/en-us/windows/win32/api/jobapi2/nf-jobapi2-setioratecontrolinformationjobobject).
+- Startup fails if a requested native cap cannot be set. The portable stdin and fixture options affect only the streams they supply.
+
+## Virtual disk
+
+```powershell
+potato test --virtual-disk --http-file fixtures/data --disk-kib-s 512 --disk-latency-ms 30 -- curl.exe -fsS "{disk_url}/input"
+```
+
+This starts a disposable, loopback-only WebDAV fixture for each run. It supports a flat directory with simple ASCII filenames, GET including byte ranges, HEAD, PUT with a content length, DELETE and basic PROPFIND. Use `{disk_url}` for HTTP clients. Windows clients with a working WebClient redirector can try `{disk}\input`. When WebClient is unavailable, Windows programs that read a file sequentially in one open can use `{disk_input}`, a local named pipe. Programs that seek, reopen the file or require a regular disk file need a different input method. No services or drivers are installed.
+
+- `--http-file` seeds the read-only file `input` (up to 32 MiB). Output files appear in `{out}/disk/` for verification.
+- `--disk-kib-s` paces transfers. `--disk-latency-ms` adds a delay per read or write.
+- `--disk-capacity-kib` sets a writable quota up to 32 MiB. Oversized PUTs get HTTP 507.
+- `--disk-cut-after 1024` drops the first PUT larger than 1,024 bytes before committing it. A retry can complete.
+
+Only operations through the fixture are simulated. Normal paths and other apps keep using the host disk. For example, a saved workload can set `conditions = { virtual_disk = true, disk_capacity_kib = 512, disk_latency_ms = 20 }`.
+
 ## Read the results
 
-Open `report.html` offline. Expand a limit to see individual runs, errors and file hashes. **Run details** shows the control measurements. The first run sets the baseline. Later runs show the changes.
+Open `report.html` offline. Expand a workload to compare peak memory, elapsed and CPU time and its lowest passing tested budget. A process that grew during the largest sampled memory increase is a lead. Sampling can miss short spikes and cannot locate a source allocation.
+
+Potato flags regressions per workload. An existing control or matching limit can start failing even when the overall suite passes. A slowdown needs at least three measurements on each build, a slower timing verdict and a median increase over both 10% and 2 ms. A memory warning needs three or more runs on each build and every new peak must exceed the previous maximum by both 10% and 1 MiB. Warnings appear in `workloads[].regressions`. Use `potato test --fail-on-regression` to require a saved baseline and exit 1 on a regression. Timing stays inconclusive for noisy runs.
+
+`report.card.svg` is ready to embed. Open `report.card.html` offline to save a PNG. Cards omit file paths, workload names, commands and process names. Use `potato report --title "My application"` to give a card a public name. Inspect it before sharing.
+
+Expand a limit to see individual runs, errors and file hashes. **Run details** shows the control measurements. The first run sets the baseline. Later runs show the changes.
 
 ```powershell
 potato report                            # Rebuild the saved report
@@ -164,6 +239,6 @@ This writes HTML beside the JSON file without running the workload. Check filena
 
 The 32-bit Windows build accepts a maximum `ceiling_mib` of 4,095 MiB. The 64-bit builds accept up to 65,536 MiB. If the default control run needs more free memory than you have, try `potato test --ceiling-mib 512 -- my-app.exe` with a small workload.
 
-Windows Job Objects cap committed memory for the launched process tree and throttle CPU as a percentage of the host's total capacity. Elapsed time starts when the suspended target is resumed. Peak commit differs from resident memory. Failed allocations can affect the reported high-water mark. CPU time is aggregate process time. These limits approximate resource pressure. They do not emulate another processor, operating system, GPU, disk or network.
+Windows Job Objects cap committed memory for the launched process tree and throttle CPU as a percentage of the host's total capacity. Elapsed time starts when the suspended target is resumed. Peak commit differs from resident memory. Failed allocations can affect the reported high-water mark. CPU time is aggregate process time. These limits approximate resource pressure. Hardware speed, operating system, GPU, storage and network behavior still depend on the host.
 
 Potato sets limits before launching user code, runs workloads sequentially, and terminates the private job on timeout or handle closure. It checks system memory headroom and scratch disk space, uses a 2,048 MiB default control ceiling, and limits each worker to 96 processes and 8 MiB per captured stream. Individual compared files are limited to 512 MiB. Low limits **can crash the tested process**. Use trusted programs and disposable inputs. Programs retain your normal user permissions and can still change data, contact services and use hardware outside the job limits.

@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Potato · Benchmark card</title>
+<style>
+body{margin:0;padding:5vw;background:#1b1917;color:#fff;font:16px system-ui}
+main{max-width:1000px;margin:auto;text-align:right}
+main>svg{width:100%;height:auto;border-radius:12px;display:block}
+button{font:inherit;font-weight:600;border:0;background:#ffc335;color:#231b14;padding:12px 22px;border-radius:8px;margin-top:20px;cursor:pointer}
+button:hover{background:#ffda79}
+</style>
+<main><!--CARD--><button>Save PNG</button></main>
+<script>
+document.querySelector('button').onclick=()=>{
+  const svg=new XMLSerializer().serializeToString(document.querySelector('svg'))
+  const image=new Image()
+  const url=URL.createObjectURL(new Blob([svg],{type:'image/svg+xml'}))
+  image.onload=()=>{
+    const canvas=document.createElement('canvas')
+    canvas.width=2400
+    canvas.height=1260
+    canvas.getContext('2d').drawImage(image,0,0,2400,1260)
+    URL.revokeObjectURL(url)
+    canvas.toBlob(blob=>{
+      const link=document.createElement('a')
+      link.download='potato.png'
+      link.href=URL.createObjectURL(blob)
+      link.click()
+      setTimeout(()=>URL.revokeObjectURL(link.href),60000)
+    })
+  }
+  image.src=url
+}
+</script>

@@ -17,6 +17,8 @@ pub struct Entry {
     pub peak_bytes: u64,
     pub elapsed_ms: u64,
     pub timing: crate::timing::Verdict,
+    #[serde(default)]
+    pub regressions: Vec<String>,
     pub limits: Vec<(u32, u32, bool)>,
 }
 
@@ -41,6 +43,12 @@ pub fn record(dir: &Path, r: &Report) -> Result<()> {
         peak_bytes: r.current.peak(),
         elapsed_ms: r.current.time(),
         timing: r.timing,
+        regressions: r
+            .workloads
+            .iter()
+            .filter(|w| !w.regressions.is_empty())
+            .map(|w| w.name.clone())
+            .collect(),
         limits: r
             .profiles
             .iter()
@@ -66,6 +74,9 @@ pub fn show(dir: &Path, json: bool) -> Result<()> {
                 e.timing.label(),
                 e.revision.as_deref().unwrap_or("-")
             );
+            if !e.regressions.is_empty() {
+                println!("       Regressions   {}", e.regressions.join(", "));
+            }
         }
         if entries.is_empty() {
             println!("No saved runs in {}", dir.display());

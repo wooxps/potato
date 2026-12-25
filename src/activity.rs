@@ -1,8 +1,5 @@
 //! Files written outside the private output folder.
-use crate::{
-    plan::{MIB, hash_file},
-    runner::Sample,
-};
+use crate::{plan::MIB, runner::Sample, signature::Signature};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -146,6 +143,7 @@ impl Batch {
                     action,
                     pid,
                     bytes: meta.len(),
+                    signature: None,
                     sha256: None,
                     path,
                 },
@@ -195,6 +193,8 @@ pub struct Artifact {
     pub pid: Option<u32>,
     pub bytes: u64,
     pub sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<Signature>,
     #[serde(skip)]
     path: PathBuf,
 }
@@ -233,6 +233,29 @@ fn shape(name: &str) -> String {
 }
 
 impl Activity {
+    // Reuse the same filename and content rules for private and observed writes.
+    pub(crate) fn managed(s: &Sample, keep: impl Fn(&str) -> bool) -> Self {
+        let mut activity = Self::default();
+        for (name, hash) in &s.files {
+            if keep(name)
+                && let Some(sig) = s.signatures.get(name)
+            {
+                activity.files.insert(
+                    name.clone(),
+                    Artifact {
+                        action: Change::Created,
+                        pid: None,
+                        bytes: sig.bytes,
+                        sha256: Some(hash.clone()),
+                        signature: Some(sig.clone()),
+                        path: PathBuf::new(),
+                    },
+                );
+            }
+        }
+        activity
+    }
+
     pub fn resolve(&mut self, previous: Option<&Self>) {
         let seen: BTreeSet<_> = previous
             .into_iter()
@@ -277,7 +300,7 @@ impl Activity {
             let Some(i) = index.find(name) else {
                 return item.pid.is_some();
             };
-            if rules[i].hashes.is_some() && !item.digest(&mut left) {
+            if (rules[i].hashes.is_some() || rules[i].stable.is_some()) && !item.digest(&mut left) {
                 self.partial = true;
             }
             true
@@ -295,8 +318,14 @@ impl Artifact {
             return false;
         }
         *left -= self.bytes;
-        self.sha256 = hash_file(&self.path).ok();
-        self.sha256.is_some()
+        self.sha256 = None;
+        self.signature = None;
+        let Ok((hash, sig)) = crate::signature::read(&self.path) else {
+            return false;
+        };
+        self.sha256 = Some(hash);
+        self.signature = Some(sig);
+        true
     }
 }
 
@@ -369,6 +398,8 @@ pub struct Rule {
     pub attributed: bool,
     pub nonempty: bool,
     pub hashes: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stable: Option<Signature>,
     #[serde(default)]
     pub except: Vec<String>,
 }
@@ -404,6 +435,12 @@ impl Rule {
             "Empty output {}",
             self.path
         );
+        if let Some(rule) = &self.stable {
+            rule.check(
+                files.first().and_then(|(_, f)| f.signature.as_ref()),
+                &self.path,
+            )?;
+        }
         if let Some(expected) = &self.hashes {
             ensure!(
                 hashes(files).as_ref() == Some(expected),
@@ -454,6 +491,7 @@ pub fn learn(samples: &mut [Sample]) -> Vec<Rule> {
             attributed: true,
             nonempty: true,
             hashes: None,
+            stable: None,
         })
         .collect();
     let index = RuleIndex::new(&candidates);
@@ -473,6 +511,8 @@ pub fn learn(samples: &mut [Sample]) -> Vec<Rule> {
         let measured: Vec<_> = runs.iter().filter_map(|g| hashes(&g[i])).collect();
         if measured.len() >= 2 && measured.iter().all(|m| m == &measured[0]) {
             rule.hashes = measured.into_iter().next();
+        } else if rule.count == 1 {
+            rule.stable = Signature::learn(files().map(|(_, f)| f.signature.as_ref()));
         }
         rules.push(rule);
     }
@@ -498,6 +538,7 @@ mod tests {
                 action: Change::Created,
                 pid: writer,
                 bytes: 5,
+                signature: None,
                 sha256: Some("same".into()),
                 path: PathBuf::new(),
             },

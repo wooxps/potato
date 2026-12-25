@@ -45,11 +45,22 @@ pub fn verdict(a: &Trial, b: &Trial, cpu: bool) -> Verdict {
     if !a.ok() || !b.ok() || a.budget != b.budget {
         return Verdict::Unavailable;
     }
+    compare(&a.cases, &b.cases, cpu)
+}
+
+pub fn case(a: &Case, b: &Case, cpu: bool) -> Verdict {
+    if !a.ok() || !b.ok() {
+        return Verdict::Unavailable;
+    }
+    compare(std::slice::from_ref(a), std::slice::from_ref(b), cpu)
+}
+
+fn compare(a: &[Case], b: &[Case], cpu: bool) -> Verdict {
     let metric: fn(&Sample) -> u64 = if cpu { |s| s.cpu_us } else { |s| s.elapsed_ms };
-    let bounds = |t: &Trial| -> Option<(u64, u64)> {
+    let bounds = |t: &[Case]| -> Option<(u64, u64)> {
         let mut low = 0u64;
         let mut high = 0u64;
-        for c in &t.cases {
+        for c in t {
             let (lo, hi) = range(c, metric);
             let tolerance = if cpu { 2000 } else { 2 };
             if c.runs.len() < 3 || hi - lo > tolerance.max(c.median(metric) / 5) {

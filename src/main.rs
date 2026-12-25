@@ -4,8 +4,12 @@
 )))]
 compile_error!("Potato requires x86 or 64-bit Windows, or 64-bit Linux.");
 mod activity;
+mod card;
+mod conditions;
+mod content;
 mod demo;
 mod diagnose;
+mod discovery;
 #[cfg(windows)]
 mod gui;
 #[cfg(target_os = "linux")]
@@ -30,6 +34,7 @@ mod gui {
     }
 }
 mod history;
+mod insights;
 #[cfg(windows)]
 mod job;
 #[cfg(target_os = "linux")]
@@ -38,8 +43,10 @@ mod job;
 mod mcp;
 mod outputs;
 mod plan;
+mod profile;
 mod report;
 mod runner;
+mod signature;
 mod suite;
 mod timing;
 mod trace;
@@ -108,12 +115,17 @@ enum Action {
     Report {
         /// Defaults to report.json in the state directory
         file: Option<PathBuf>,
+        /// Public title for the share card
+        #[arg(long)]
+        title: Option<String>,
     },
     #[command(hide = true)]
     Histogram,
 }
 #[derive(Args, Default)]
 struct Definition {
+    #[command(flatten)]
+    conditions: conditions::Conditions,
     /// Time limit per run, including child processes
     #[arg(long)]
     timeout_ms: Option<u64>,
@@ -144,6 +156,9 @@ struct Definition {
     /// Skip the full stdout comparison. Keep --expect checks
     #[arg(long)]
     ignore_stdout: bool,
+    /// Expand {input} for each matching project file, or use auto for detected samples
+    #[arg(long, requires = "command")]
+    inputs: Option<String>,
     /// Read stdin from a file and track its hash
     #[arg(long)]
     stdin: Option<String>,
@@ -166,6 +181,9 @@ struct Test {
     /// Skip extra runs to isolate failed limits
     #[arg(long)]
     no_diagnose: bool,
+    /// Require a saved baseline and fail on workload regressions
+    #[arg(long)]
+    fail_on_regression: bool,
     /// Fail if the reviewed suite or saved baseline is missing
     #[arg(long)]
     require_baseline: bool,
@@ -173,6 +191,9 @@ struct Test {
 
 #[derive(Args)]
 struct Limits {
+    /// Decode outputs and run a separate profiling pass on test
+    #[arg(long)]
+    deep: bool,
     /// Memory limits in MiB, separated by commas
     #[arg(long, value_delimiter = ',')]
     memory: Vec<u32>,
@@ -193,6 +214,7 @@ struct Limits {
 impl Definition {
     fn has_options(&self) -> bool {
         self.cold
+            || self.conditions != conditions::Conditions::default()
             || self.timeout_ms.is_some()
             || self.repeat.is_some()
             || self.ceiling_mib.is_some()
@@ -202,6 +224,7 @@ impl Definition {
             || self.visual
             || self.exact
             || self.ignore_stdout
+            || self.inputs.is_some()
             || self.stdin.is_some()
             || self.window_ms.is_some()
             || !self.freeze.is_empty()
@@ -243,7 +266,7 @@ impl Definition {
         } else {
             Stdout::Auto
         };
-        p.workload.push(Workload {
+        let template = Workload {
             name,
             command,
             count_pattern,
@@ -254,9 +277,16 @@ impl Definition {
             timeout_ms: None,
             stdout,
             stdin: self.stdin.clone(),
+            conditions: (self.conditions != conditions::Conditions::default())
+                .then(|| self.conditions.clone()),
             window_ms: self.window_ms,
             ..Workload::default()
-        });
+        };
+        if let Some(pattern) = &self.inputs {
+            discovery::expand(&mut p, template, pattern)?
+        } else {
+            p.workload.push(template)
+        }
         p.validate()?;
         Ok(p)
     }
@@ -334,6 +364,7 @@ fn save_plan(cli: &Cli, mut p: Plan, record: bool) -> Result<()> {
         cli.config.display()
     );
     if record {
+        ensure!(p.workload.len() == 1, "Record one workload at a time");
         eprintln!(
             "Use the launched app on test data. Only left clicks are captured. Press F8 in its window to finish and stop the app."
         );
@@ -401,11 +432,12 @@ fn perform(cli: &Cli) -> Result<bool> {
         Action::Histogram => demo::histogram()?,
         Action::Inspect => {
             let list = plan::discover();
+            let ideas = discovery::inspect();
             if cli.json {
                 println!(
                     "{}",
                     serde_json::to_string(
-                        &serde_json::json!({"config":cli.config.exists(),"detected":list})
+                        &serde_json::json!({"config":cli.config.exists(),"detected":list,"suggestions":ideas})
                     )?
                 );
             } else {
@@ -415,7 +447,20 @@ fn perform(cli: &Cli) -> Result<bool> {
                 for d in &list {
                     println!("{}   {}", d.runner, d.command.join(" "));
                 }
-                if list.is_empty() {
+                for e in &ideas.examples {
+                    println!("Example   {}   ({})", e.command.join(" "), e.source);
+                }
+                if !ideas.inputs.is_empty() {
+                    println!("Inputs    {} found", ideas.inputs.len());
+                    for file in &ideas.inputs {
+                        println!("          {file}");
+                    }
+                    println!("Try       potato init --inputs auto -- PROGRAM '{{input}}'");
+                }
+                if ideas.partial {
+                    println!("Scan incomplete. Use --inputs with a specific glob.");
+                }
+                if list.is_empty() && ideas.examples.is_empty() && ideas.inputs.is_empty() {
                     println!("No built-in test runner detected. Use potato init -- PROGRAM ARGS");
                 }
             }
@@ -440,7 +485,10 @@ fn perform(cli: &Cli) -> Result<bool> {
                 cli.config.try_exists()?,
                 "Run potato init first to review and freeze the test command"
             );
-            let p = plan::read(&cli.config)?;
+            let mut p = plan::read(&cli.config)?;
+            for w in &mut p.workload {
+                w.deep = limits.deep;
+            }
             let engine = Engine {
                 plan: &p,
                 verbose: cli.verbose,
@@ -478,7 +526,24 @@ fn perform(cli: &Cli) -> Result<bool> {
                 cli.state.clone()
             };
             let _lock = lock(&state)?;
-            let p = load_plan(cli, &t.def)?;
+            let mut p = load_plan(cli, &t.def)?;
+            let fresh = adhoc || !path.try_exists()?;
+            let saved: Option<Baseline> = if fresh {
+                None
+            } else {
+                Some(serde_json::from_slice(&fs::read(&path)?).context("Reading baseline.json")?)
+            };
+            let deep = t.limits.deep
+                || saved.as_ref().is_some_and(|b| {
+                    b.reference
+                        .cases
+                        .iter()
+                        .flat_map(|c| &c.runs)
+                        .any(|s| s.deep)
+                });
+            for w in &mut p.workload {
+                w.deep = deep;
+            }
             let budgets = t.limits.budgets(&p)?;
             let engine = Engine {
                 plan: &p,
@@ -487,18 +552,25 @@ fn perform(cli: &Cli) -> Result<bool> {
                 max_slowdown: t.limits.max_slowdown,
                 diagnose: !t.no_diagnose,
             };
-            let fresh = adhoc || !path.try_exists()?;
             ensure!(
-                !t.require_baseline || !fresh,
+                !(t.require_baseline || t.fail_on_regression) || !fresh,
                 "A saved suite and baseline are required"
             );
-            let base: Baseline = if fresh {
-                engine.baseline(p.frozen()?)?
-            } else {
-                serde_json::from_slice(&fs::read(&path)?).context("Reading baseline.json")?
+            let base = match saved {
+                Some(base) => base,
+                None => engine.baseline(p.frozen()?)?,
             };
             let pending = (fresh && !adhoc).then(|| base.clone());
-            let report = engine.test(base, fresh, budgets, t.limits.search(), t.limits.strict)?;
+            let mut report =
+                engine.test(base, fresh, budgets, t.limits.search(), t.limits.strict)?;
+            if t.limits.deep {
+                crate::profile::run(&p, &mut report, &state, cli.json)?;
+            }
+            if t.fail_on_regression && report.regressed() {
+                report.passed = false;
+                report.regression_gate = true;
+                report.summary.push_str(" Workload regression detected.");
+            }
             if !adhoc {
                 p.check_config(&cli.config)?;
                 if let Some(mut base) = pending {
@@ -510,15 +582,19 @@ fn perform(cli: &Cli) -> Result<bool> {
             report::save(&report, &state, cli.json)?;
             return Ok(report.passed);
         }
-        Action::Report { file } => {
+        Action::Report { file, title } => {
             let input = file
                 .clone()
                 .unwrap_or_else(|| results_dir(cli).join("report.json"));
-            let output = report::render(&input)?;
+            let output = report::render(&input, title.as_deref())?;
             if cli.json {
-                println!("{}", serde_json::json!({"html":output}));
+                println!(
+                    "{}",
+                    serde_json::json!({"html":output,"card":input.with_extension("card.html"),"svg":input.with_extension("card.svg")})
+                );
             } else {
                 println!("{}", output.display());
+                println!("Card      {}", input.with_extension("card.html").display());
             }
         }
         Action::Demo => {

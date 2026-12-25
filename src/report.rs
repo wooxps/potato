@@ -80,6 +80,8 @@ fn overview(r: &Report) -> String {
     let passed = r.profiles.iter().filter(|t| t.ok()).count();
     let (state, label) = if !r.current.ok() {
         ("bad", "Control failed".into())
+    } else if r.regression_gate {
+        ("bad", "Regression".into())
     } else if !r.passed {
         ("bad", format!("{}/{} failed", total - passed, total))
     } else if passed < total {
@@ -256,6 +258,9 @@ fn activity(runs: &[Sample]) -> String {
             r#"<details class="files"><summary>Run {} · Processes &amp; timeline</summary>"#,
             i + 1
         );
+        if let Some(spike) = &r.trace.spike {
+            s.push_str(&spike_text(spike));
+        }
         let points = &r.trace.points;
         if points.len() >= 2 {
             let max = points.iter().map(|p| p.bytes).max().unwrap_or(1).max(1) as f64;
@@ -361,6 +366,8 @@ fn external(case: &crate::suite::Case) -> String {
     for (j, rule) in case.outside.iter().enumerate() {
         let check = if rule.hashes.is_some() {
             "Content hash"
+        } else if rule.stable.is_some() {
+            "Stable size or regions"
         } else if rule.nonempty {
             "Nonempty file"
         } else {
@@ -441,6 +448,11 @@ fn checks(t: &Trial, label: &str) -> String {
             "No output checks".into()
         };
         let _ = write!(s, r#"<p class="muted">{checks}</p>"#);
+        if let Some(run) = c.runs.first()
+            && !run.conditions.is_empty()
+        {
+            let _ = write!(s, "<p>{}</p>", html(&run.conditions.join(" · ")));
+        }
         if let Some(note) = &c.note {
             let _ = write!(s, "<p>{}</p>", html(note));
         }
@@ -539,13 +551,142 @@ fn limits(r: &Report) -> String {
     s
 }
 
+fn spike_text(s: &crate::trace::Spike) -> String {
+    let mut label = format!(
+        "Largest sampled rise · +{:.1} MiB at {}–{} ms",
+        mib(s.growth_bytes),
+        s.from_ms,
+        s.to_ms
+    );
+    if let Some(p) = &s.process {
+        let _ = write!(
+            label,
+            " · {} grew by {:.1} MiB",
+            html(&p.name),
+            mib(p.bytes)
+        );
+    }
+    format!("<p>{label}</p>")
+}
+
+fn workloads(r: &Report) -> String {
+    if r.workloads.is_empty() {
+        return String::new();
+    }
+    let mut body = String::from(
+        r#"<section><div class="row"><h2>Workloads</h2><small>Control runs</small></div><div class="panel breakdown">"#,
+    );
+    for w in &r.workloads {
+        let (a, b) = (&w.baseline, &w.current);
+        let cost = |before: String, now: String| {
+            if !b.passed {
+                "—".to_string()
+            } else if r.same_control {
+                now
+            } else {
+                format!("{before} → {now}")
+            }
+        };
+        let mem = cost(
+            format!("{:.1}", mib(a.peak_bytes)),
+            format!("{:.1} MiB", mib(b.peak_bytes)),
+        );
+        let elapsed = cost(a.elapsed_ms.to_string(), format!("{} ms", b.elapsed_ms));
+        let cpu = cost(
+            format!("{:.1}", a.cpu_us as f64 / 1000.),
+            format!("{:.1} ms", b.cpu_us as f64 / 1000.),
+        );
+        let limit = w.lowest_pass.as_ref().map_or("None".to_string(), |b| {
+            format!("{} MiB · {}% CPU", b.memory_mib, b.cpu_percent)
+        });
+        let label = if !b.passed {
+            outcome(false)
+        } else if !w.regressions.is_empty() {
+            r#"<span class="bad">Regression</span>"#.into()
+        } else if r.same_control {
+            outcome(true)
+        } else {
+            w.timing.label().to_string()
+        };
+        let _ = write!(
+            body,
+            r#"<details><summary><strong>{}</strong><span>{mem}</span><span>{elapsed}</span><span>{label}</span></summary><div class="notes"><p>Lowest pass · {limit}</p><p>CPU · {cpu} · {}</p>"#,
+            html(&w.name),
+            w.cpu_timing.label()
+        );
+        if let Some(spike) = &w.spike {
+            body.push_str(&spike_text(spike))
+        }
+        if let Some(p) = &w.top_cpu {
+            let _ = write!(
+                body,
+                "<p>Most sampled CPU · {} · {:.1} ms</p>",
+                html(&p.name),
+                p.cpu_us as f64 / 1000.
+            );
+        }
+        body.push_str("</div></details>");
+        if !w.regressions.is_empty() {
+            let _ = write!(
+                body,
+                r#"<p class="bad flags">{}</p>"#,
+                html(&w.regressions.join(" · "))
+            );
+        }
+    }
+    body.push_str("</div></section>");
+    body
+}
+
+fn deep(r: &Report) -> String {
+    if r.deep.is_empty() {
+        return String::new();
+    }
+    let mut s = String::from(
+        r#"<section><div class="row"><h2>Deep profile</h2><small>Separate runs · excluded from timing</small></div><div class="panel">"#,
+    );
+    for p in &r.deep {
+        let _ = write!(
+            s,
+            r#"<div class="notes"><strong>{}</strong><p class="muted">{}</p>"#,
+            html(&p.name),
+            html(&p.source)
+        );
+        for h in p.hotspots.iter().take(5) {
+            let _ = write!(
+                s,
+                r#"<div class="row"><code>{}</code><strong>{}</strong></div>"#,
+                html(&h.location),
+                h.weight
+            );
+        }
+        for a in p.allocations.iter().take(4) {
+            let time = a.ms.map(|ms| format!(" at {ms} ms")).unwrap_or_default();
+            let _ = write!(
+                s,
+                r#"<div class="row"><code>{}</code><span>{:.2} MiB{time}</span></div>"#,
+                html(&a.location),
+                mib(a.bytes)
+            );
+        }
+        for note in &p.notes {
+            let _ = write!(s, r#"<p class="muted">{}</p>"#, html(note));
+        }
+        s.push_str("</div>");
+    }
+    s.push_str("</div></section>");
+    s
+}
+
 fn page(r: &Report) -> String {
     let mut body = overview(r);
     if r.current.ok() {
         body.push_str(&performance(r));
-        if !r.profiles.is_empty() {
-            body.push_str(&limits(r));
-        }
+    }
+    body.push_str(&workloads(r));
+    body.push_str(&deep(r));
+    if r.current.ok() && !r.profiles.is_empty() {
+        body.push_str(&limits(r));
     }
     body.push_str("<footer><details><summary>Run details</summary>");
     body.push_str(&checks(
@@ -586,7 +727,7 @@ fn page(r: &Report) -> String {
         .replace("<!--RESULT-->", &body)
 }
 
-pub fn render(input: &Path) -> Result<PathBuf> {
+pub fn render(input: &Path, title: Option<&str>) -> Result<PathBuf> {
     ensure!(
         input
             .extension()
@@ -594,7 +735,7 @@ pub fn render(input: &Path) -> Result<PathBuf> {
         "Expected a .json report"
     );
     let bytes = fs::read(input)?;
-    let report: Report = match serde_json::from_slice(&bytes) {
+    let mut report: Report = match serde_json::from_slice(&bytes) {
         Ok(report) => report,
         Err(err) => {
             let mut data: serde_json::Value = serde_json::from_slice(&bytes)?;
@@ -612,6 +753,7 @@ pub fn render(input: &Path) -> Result<PathBuf> {
     };
     drop(bytes);
     ensure!(report.schema == 1, "Unsupported report version");
+    report.analyze();
     let output = input.with_extension("html");
     if output.try_exists()? {
         let existing = fs::read_to_string(&output)?;
@@ -621,6 +763,7 @@ pub fn render(input: &Path) -> Result<PathBuf> {
             output.display()
         );
     }
+    crate::card::save(&report, input, title)?;
     plan::write(&output, page(&report).as_bytes(), true)?;
     Ok(output)
 }
@@ -654,6 +797,7 @@ pub fn save(r: &Report, dir: &Path, json: bool) -> Result<()> {
     plan::write_json(&dir.join("report.json"), r, true)?;
     plan::write(&dir.join("report.html"), page(r).as_bytes(), true)?;
     plan::write(&dir.join("badge.svg"), badge(r).as_bytes(), true)?;
+    crate::card::save(r, &dir.join("report.json"), None)?;
     crate::history::record(dir, r)?;
     if json {
         println!("{}", serde_json::to_string(r)?);
@@ -672,6 +816,34 @@ pub fn save(r: &Report, dir: &Path, json: bool) -> Result<()> {
                 r.timing.label()
             );
         }
+        for w in &r.workloads {
+            if !r.same_control && w.current.passed {
+                println!(
+                    "  {}   {:.1} -> {:.1} MiB   {} -> {} ms ({})",
+                    w.name,
+                    mib(w.baseline.peak_bytes),
+                    mib(w.current.peak_bytes),
+                    w.baseline.elapsed_ms,
+                    w.current.elapsed_ms,
+                    w.timing.label()
+                );
+            }
+            for problem in &w.regressions {
+                println!("  Regression   {}   {problem}", w.name)
+            }
+            if let Some(spike) = &w.spike
+                && let Some(p) = &spike.process
+            {
+                println!(
+                    "  {}   {} grew {:.1} MiB at {}-{} ms",
+                    w.name,
+                    p.name.escape_debug(),
+                    mib(p.bytes),
+                    spike.from_ms,
+                    spike.to_ms
+                );
+            }
+        }
         for d in &r.diagnoses {
             println!(
                 "{} MiB / {}% CPU   {} · {} · {} ms",
@@ -682,6 +854,7 @@ pub fn save(r: &Report, dir: &Path, json: bool) -> Result<()> {
             println!("Check output coverage in the report.");
         }
         println!("Report    {}", dir.join("report.html").display());
+        println!("Card      {}", dir.join("report.card.html").display());
     }
     Ok(())
 }

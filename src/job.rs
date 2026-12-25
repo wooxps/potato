@@ -74,6 +74,27 @@ pub fn headroom(cap: Option<u32>, path: &Path) -> Result<()> {
 
 pub struct Job(OwnedHandle);
 impl Job {
+    pub fn constrain(&self, c: &crate::conditions::Conditions) -> Result<()> {
+        if let Some(rate) = c.upload_kib_s {
+            let limits = JOBOBJECT_NET_RATE_CONTROL_INFORMATION {
+                MaxBandwidth: rate * 1024,
+                ControlFlags: JOB_OBJECT_NET_RATE_CONTROL_ENABLE
+                    | JOB_OBJECT_NET_RATE_CONTROL_MAX_BANDWIDTH,
+                ..Default::default()
+            };
+            // Windows copies the job settings before returning.
+            unsafe {
+                check(SetInformationJobObject(
+                    self.raw(),
+                    JobObjectNetRateControlInformation,
+                    ptr::from_ref(&limits).cast(),
+                    size_of_val(&limits) as u32,
+                ))
+            }
+            .context("Cannot enforce the job upload limit")?;
+        }
+        Ok(())
+    }
     pub fn new(b: &Budget) -> Result<Self> {
         // SAFETY: OwnedHandle takes the new job handle once. Windows copies the limits.
         unsafe {
@@ -123,7 +144,11 @@ impl Job {
     pub fn raw(&self) -> HANDLE {
         self.0.as_raw_handle()
     }
-    pub fn spawn(&self, command: &mut Command) -> Result<(Child, Instant)> {
+    pub fn spawn(
+        &self,
+        command: &mut Command,
+        before: impl FnOnce(u32),
+    ) -> Result<(Child, Instant)> {
         let mut child = command
             .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW)
             .spawn()
@@ -131,7 +156,10 @@ impl Job {
         // Assign the job before the child can start any other processes.
         let start = unsafe { check(AssignProcessToJobObject(self.raw(), child.as_raw_handle())) }
             .context("Failed to constrain child process")
-            .and_then(|_| resume(&child));
+            .and_then(|_| {
+                before(child.id());
+                resume(&child)
+            });
         let start = match start {
             Ok(start) => start,
             Err(e) => {

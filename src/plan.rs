@@ -92,6 +92,13 @@ pub struct Click {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Workload {
+    #[serde(skip)]
+    pub deep: bool,
+    #[serde(skip)]
+    pub profile: bool,
+    #[cfg(windows)]
+    #[serde(skip)]
+    pub trace_dir: Option<std::path::PathBuf>,
     pub name: String,
     pub command: Vec<String>,
     pub stdout: Stdout,
@@ -109,6 +116,8 @@ pub struct Workload {
     pub verify: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stdin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conditions: Option<crate::conditions::Conditions>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -187,6 +196,9 @@ impl Plan {
                     .all(|s| relative(Path::new(s)) && !s.contains(':')),
                 "Output paths must be relative to the fresh output folder"
             );
+            if let Some(c) = &w.conditions {
+                c.validate(w.stdin.is_some())?;
+            }
             if let Some(file) = &w.stdin {
                 ensure!(
                     relative(Path::new(file)),
@@ -253,6 +265,10 @@ impl Plan {
                 if relative(p) && p.is_file() {
                     paths.insert(normal(p), hash_file(p)?);
                 }
+            }
+            if let Some(path) = w.conditions.as_ref().and_then(|c| c.http_file.as_ref()) {
+                let p = Path::new(path);
+                paths.insert(normal(p), hash_file(p)?);
             }
             if let Some(path) = &w.stdin {
                 let p = Path::new(path);
