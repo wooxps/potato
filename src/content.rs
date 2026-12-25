@@ -59,6 +59,30 @@ fn json(data: &[u8]) -> Option<Content> {
         return None;
     }
     let value = serde_json::from_slice(data).ok()?;
+    // Value keeps the last occurrence of a key. Ambiguous documents need byte checks.
+    fn keys(v: &Value) -> usize {
+        match v {
+            Value::Object(m) => m.len() + m.values().map(keys).sum::<usize>(),
+            Value::Array(a) => a.iter().map(keys).sum(),
+            _ => 0,
+        }
+    }
+    let mut quoted = false;
+    let mut raw_keys = 0;
+    let mut bytes = data.iter();
+    while let Some(b) = bytes.next() {
+        match b {
+            b'\\' if quoted => {
+                bytes.next();
+            }
+            b'"' => quoted = !quoted,
+            b':' if !quoted => raw_keys += 1,
+            _ => {}
+        }
+    }
+    if raw_keys != keys(&value) {
+        return None;
+    }
     let mut shape = String::new();
     let mut values = vec![];
     if walk(&value, &mut shape, &mut values).is_none() {
@@ -85,71 +109,113 @@ fn inspect(data: &[u8], budget: &mut u64) -> Result<Option<Content>> {
     if !format.reading_enabled() {
         return Ok(None);
     }
+    // Weak two-byte signatures can match ordinary console output.
+    if matches!(format, image::ImageFormat::Pnm | image::ImageFormat::Bmp)
+        && data
+            .iter()
+            .all(|b| b.is_ascii_graphic() || b.is_ascii_whitespace())
+    {
+        if format == image::ImageFormat::Bmp {
+            return Ok(None);
+        }
+        let first = data[2..]
+            .split(|b| *b == b'\n')
+            .map(|line| line.split(|b| *b == b'#').next().unwrap_or_default())
+            .flat_map(|line| line.iter())
+            .find(|b| !b.is_ascii_whitespace());
+        if !data.get(2).is_some_and(u8::is_ascii_whitespace)
+            || !first.is_some_and(|b| b.is_ascii_digit() || *b == b'W')
+        {
+            return Ok(None);
+        }
+    }
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(64 * MIB);
     limits.max_image_width = Some(16384);
     limits.max_image_height = Some(16384);
-    let mut reader = image::ImageReader::with_format(Cursor::new(data), format);
-    reader.limits(limits.clone());
-    use image::ImageDecoder;
-    let single_png = format == image::ImageFormat::Png
-        && !image::codecs::png::PngDecoder::with_limits(Cursor::new(data), limits)?.is_apng()?;
-    let decoder = reader.into_decoder()?;
-    let bytes = decoder.total_bytes();
-    if bytes > 64 * MIB || bytes > *budget {
-        return Ok(None);
-    }
-    *budget -= bytes;
-    let image = image::DynamicImage::from_decoder(decoder)?;
+    let mut kind = format!("{format:?}");
+    let image = if format == image::ImageFormat::Png {
+        let decoder = image::codecs::png::PngDecoder::with_limits(Cursor::new(data), limits)?;
+        if !decoder.is_apng()? {
+            kind = "PNG".into()
+        }
+        decode(decoder, budget)?
+    } else {
+        let mut reader = image::ImageReader::with_format(Cursor::new(data), format);
+        reader.limits(limits);
+        decode(reader.into_decoder()?, budget)?
+    };
+    let Some(image) = image else { return Ok(None) };
     let structure = format!("{}×{} {:?}", image.width(), image.height(), image.color());
     Ok(Some(Content {
-        kind: if single_png {
-            "PNG".into()
-        } else {
-            format!("{format:?}")
-        },
+        kind,
         structure,
         values: vec![Some(plan::hash(image.as_bytes()))],
     }))
 }
 
-pub fn collect(sample: &mut Sample, w: &Workload, root: &Path, stdout: &[u8]) -> Result<()> {
+fn decode(
+    decoder: impl image::ImageDecoder,
+    budget: &mut u64,
+) -> Result<Option<image::DynamicImage>> {
+    let bytes = decoder.total_bytes();
+    if bytes > 64 * MIB || bytes > *budget {
+        return Ok(None);
+    }
+    *budget -= bytes;
+    Ok(Some(image::DynamicImage::from_decoder(decoder)?))
+}
+
+pub fn collect(
+    sample: &mut Sample,
+    w: &Workload,
+    root: &Path,
+    stdout: &[u8],
+    files: BTreeMap<String, u64>,
+) -> Result<()> {
+    use std::io::Read;
     let mut budget = 128 * MIB;
-    let mut count = 0;
-    let mut add = |name: &str, bytes: &[u8]| -> Result<()> {
-        let label = if name == STDOUT { "stdout" } else { name };
-        if let Some(rule) =
-            inspect(bytes, &mut budget).with_context(|| format!("Cannot decode {label}"))?
-        {
-            sample.decoded.insert(name.to_string(), rule);
-        }
-        Ok(())
-    };
-    if w.stdout != Stdout::Ignore {
-        add(STDOUT, stdout)?
+    if w.deep
+        && w.stdout != Stdout::Ignore
+        && let Some(rule) = inspect(stdout, &mut budget).context("Cannot decode stdout")?
+    {
+        sample.decoded.insert(STDOUT.to_string(), rule);
     }
     let mut left = 32 * MIB;
-    for (name, sig) in &sample.signatures {
-        if sig.bytes > left || sig.bytes > 16 * MIB || count >= 64 {
-            continue;
-        }
-        count += 1;
-        left -= sig.bytes;
-        let path = root.join(name);
+    let mut count = 0;
+    let mut data = Vec::new();
+    for (name, len) in files {
+        let path = root.join(&name);
         ensure!(
             path.canonicalize()?.starts_with(root),
             "Output moved outside the scratch directory"
         );
-        use std::io::Read;
-        let mut data = Vec::new();
-        std::fs::File::open(path)?
-            .take(sig.bytes + 1)
-            .read_to_end(&mut data)?;
-        ensure!(
-            plan::hash(&data) == sample.files[name],
-            "Output changed during verification"
-        );
-        add(name, &data)?;
+        let (digest, sig) = if w.deep && len <= left && len <= 16 * MIB && count < 64 {
+            count += 1;
+            left -= len;
+            let mut file = std::fs::File::open(&path)?;
+            ensure!(file.metadata()?.is_file(), "Expected a regular file");
+            data.resize(len as usize, 0);
+            file.read_exact(&mut data)?;
+            ensure!(
+                file.read(&mut [0])? == 0,
+                "Output changed during verification"
+            );
+            if let Some(rule) =
+                inspect(&data, &mut budget).with_context(|| format!("Cannot decode {name}"))?
+            {
+                sample.decoded.insert(name.clone(), rule);
+            }
+            (
+                plan::hash(&data),
+                crate::signature::Signature::from_bytes(&data),
+            )
+        } else {
+            crate::signature::read(&path)?
+        };
+        ensure!(sig.bytes == len, "Output changed during verification");
+        sample.signatures.insert(name.clone(), sig);
+        sample.files.insert(name, digest);
     }
     Ok(())
 }
@@ -230,6 +296,34 @@ impl Content {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn repeated_json_keys_fall_back_to_bytes() {
+        assert!(json(br#"{"value":1,"value":2}"#).is_none());
+        assert!(json(br#"{"key:1":[{"value":"quoted \"a:b\""}]}"#).is_some());
+    }
+
+    #[test]
+    fn large_json_integers_remain_distinct() {
+        let a = json(br#"{"total":123456789012345678901}"#).unwrap();
+        let b = json(br#"{"total":123456789012345678902}"#).unwrap();
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn text_with_an_image_prefix_is_still_text() {
+        let mut budget = MIB;
+        for log in [
+            "P1 ticket confirmed",
+            "P2 processing",
+            "BMX results",
+            "P6_done",
+        ] {
+            assert_eq!(inspect(log.as_bytes(), &mut budget).unwrap(), None);
+        }
+        assert!(inspect(b"P1\n2 1\n0 1\n", &mut budget).unwrap().is_some());
+        assert!(inspect(b"BM\0\0", &mut budget).is_err());
+    }
+
     #[test]
     fn compares_pixels_and_rejects_truncated_images() {
         let encode = |level| {

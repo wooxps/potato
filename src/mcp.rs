@@ -1,7 +1,4 @@
-use crate::{
-    Cli, history, plan,
-    suite::{Baseline, Report},
-};
+use crate::{Cli, history, plan, suite::Report};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -77,11 +74,7 @@ fn call(cli: &Cli, run: bool, params: &Value) -> Result<Value> {
         )?)?)),
         "potato_test" if run => {
             let plan = plan::read(&cli.config)?;
-            let base: Baseline = serde_json::from_slice(
-                &fs::read(cli.state.join("baseline.json"))
-                    .context("Create a baseline before enabling test runs")?,
-            )?;
-            base.check(&plan, &plan.frozen()?)?;
+            // The child validates the frozen suite under its state lock.
             let mut cmd = Command::new(std::env::current_exe()?);
             cmd.arg("--config")
                 .arg(&cli.config)

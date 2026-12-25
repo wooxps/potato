@@ -368,13 +368,9 @@ fn execute(
         {
             sample.fail(format!("{e:#}"))
         }
-        match crate::outputs::collect(&root, w, &mut sample.signatures) {
-            Ok(files) => sample.files = files,
-            Err(e) => sample.fail(format!("{e:#}")),
-        }
-        if w.deep
-            && sample.problem.is_none()
-            && let Err(e) = crate::content::collect(&mut sample, w, &root, &stdout)
+        if sample.problem.is_none()
+            && let Err(e) = crate::outputs::collect(&root, w)
+                .and_then(|files| crate::content::collect(&mut sample, w, &root, &stdout, files))
         {
             sample.fail(format!("{e:#}"));
         }

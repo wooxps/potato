@@ -169,9 +169,11 @@ fn establish(c: &mut Case, w: &Workload) {
         Stdout::Auto => stable && first.stdout_sha256.is_some(),
         Stdout::Ignore => false,
     };
-    let semantics = crate::content::learn(&c.runs);
-    let decoded_stdout = semantics
-        .get(crate::content::STDOUT)
+    let contract = crate::outputs::Contract::learn(&c.runs, w);
+    let decoded_stdout = contract
+        .as_ref()
+        .ok()
+        .and_then(|r| r.decoded.get(crate::content::STDOUT))
         .is_some_and(|rule| rule.equivalent());
     if w.stdout == Stdout::Auto && decoded_stdout {
         c.compare_stdout = false;
@@ -195,7 +197,7 @@ fn establish(c: &mut Case, w: &Workload) {
     if w.visual && first.visual.is_some() {
         c.checks.push("window pixels".into());
     }
-    match crate::outputs::Contract::learn(&c.runs, w) {
+    match contract {
         Ok(rules) => {
             for (name, rule) in &rules.decoded {
                 let label = if name == crate::content::STDOUT {

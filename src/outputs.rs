@@ -27,11 +27,7 @@ fn key(path: &Path) -> Result<String> {
     Ok(s.replace(std::path::MAIN_SEPARATOR, "/"))
 }
 
-pub fn collect(
-    root: &Path,
-    w: &Workload,
-    signatures: &mut BTreeMap<String, Signature>,
-) -> Result<BTreeMap<String, String>> {
+pub fn collect(root: &Path, w: &Workload) -> Result<BTreeMap<String, u64>> {
     let mut files = BTreeMap::new();
     let mut bytes = 0;
     let mut add = |path: &Path, name: String, required: bool| -> Result<()> {
@@ -39,7 +35,7 @@ pub fn collect(
             .symlink_metadata()
             .with_context(|| format!("Missing or empty output {name}"))?;
         ensure!(
-            regular(&meta) && meta.is_file() && path.canonicalize()?.starts_with(root),
+            regular(&meta) && meta.is_file(),
             "Not a regular output file: {name}"
         );
         ensure!(
@@ -54,9 +50,7 @@ pub fn collect(
             bytes <= 512 * MIB && files.len() < 1024,
             "Output scan exceeds 512 MiB or 1024 files. Use declared_only and list required outputs."
         );
-        let (digest, sig) = crate::signature::read(path)?;
-        signatures.insert(name.clone(), sig);
-        files.insert(name, digest);
+        files.insert(name, meta.len());
         Ok(())
     };
     for name in &w.outputs {
@@ -119,6 +113,7 @@ impl Contract {
         {
             rules.binary_stdout = Signature::learn(runs.iter().map(|s| s.binary_stdout.as_ref()));
         }
+        let empty = crate::plan::hash(&[]);
         for name in runs
             .iter()
             .flat_map(|r| r.files.keys())
@@ -128,7 +123,7 @@ impl Contract {
                 rules.intermittent.insert(name.clone());
             } else if runs.iter().all(|r| r.files[name] == first.files[name]) {
                 rules.exact.insert(name.clone());
-            } else if runs.iter().all(|r| r.files[name] != crate::plan::hash(&[])) {
+            } else if runs.iter().all(|r| r.files[name] != empty) {
                 rules.nonempty.insert(name.clone());
                 if let Some(common) = Signature::learn(runs.iter().map(|s| s.signatures.get(name)))
                 {

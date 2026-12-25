@@ -13,6 +13,7 @@ use windows_sys::Win32::{
         Diagnostics::{Debug::*, ProcessSnapshotting::*},
         JobObjects::IsProcessInJob,
         Memory::*,
+        ProcessStatus::K32GetModuleFileNameExW,
         Threading::*,
     },
 };
@@ -28,6 +29,8 @@ pub struct Sampler {
 struct Target {
     handle: OwnedHandle,
     symbols: bool,
+    locations: HashMap<u64, String>,
+    refresh_at: u64,
     ticks: HashMap<u32, u64>,
     sizes: HashMap<usize, u64>,
     last_bytes: Option<u64>,
@@ -84,6 +87,8 @@ impl Target {
             Some(Self {
                 handle,
                 symbols,
+                locations: HashMap::new(),
+                refresh_at: 1000,
                 ticks: HashMap::new(),
                 sizes: HashMap::new(),
                 last_bytes: None,
@@ -129,6 +134,25 @@ impl Target {
                 }
                 return label;
             }
+            // A module-relative offset is comparable across launches with ASLR.
+            let mut region = MEMORY_BASIC_INFORMATION::default();
+            if VirtualQueryEx(h, addr as *const _, &mut region, size_of_val(&region)) != 0
+                && region.Type == MEM_IMAGE
+            {
+                let mut buf = [0u16; 4096];
+                let n = K32GetModuleFileNameExW(
+                    h,
+                    region.AllocationBase,
+                    buf.as_mut_ptr(),
+                    buf.len() as u32,
+                ) as usize;
+                if n > 0 && n < buf.len() {
+                    let path = String::from_utf16_lossy(&buf[..n]);
+                    let name = path.rsplit('\\').next().unwrap_or("");
+                    let offset = addr.saturating_sub(region.AllocationBase as usize as u64);
+                    return format!("{name}+0x{offset:x}");
+                }
+            }
         }
         format!("0x{addr:x} (no symbol)")
     }
@@ -156,6 +180,7 @@ impl Target {
             let mut marker = ptr::null_mut();
             if PssWalkMarkerCreate(ptr::null(), &mut marker) == 0 {
                 let mut e = PSS_THREAD_ENTRY::default();
+                let mut active = HashMap::with_capacity(self.ticks.len());
                 for _ in 0..512 {
                     if PssWalkSnapshot(
                         snap,
@@ -168,7 +193,8 @@ impl Target {
                         break;
                     }
                     let now = ticks(e.KernelTime) + ticks(e.UserTime);
-                    let previous = self.ticks.insert(e.ThreadId, now).unwrap_or(0);
+                    let previous = self.ticks.get(&e.ThreadId).copied().unwrap_or_default();
+                    active.insert(e.ThreadId, now);
                     if now <= previous
                         || e.ContextRecord.is_null()
                         || (e.SizeOfContextRecord as usize) < size_of::<CONTEXT>()
@@ -183,6 +209,7 @@ impl Target {
                     #[cfg(target_arch = "aarch64")]
                     ips.push(ctx.Pc);
                 }
+                self.ticks = active;
                 PssWalkMarkerFree(marker);
             }
             PssFreeSnapshot(GetCurrentProcess(), snap);
@@ -263,10 +290,30 @@ impl Sampler {
             }
             let t = self.processes.get_mut(&process.pid).unwrap();
             let name = &process.name;
-            for ip in t.sample().into_iter().take(16) {
-                if ip != 0 && self.counts.len() < 4096 {
-                    let location = format!("{name} · {}", t.location(ip));
-                    *self.counts.entry(location).or_default() += 1;
+            if ms >= t.refresh_at {
+                t.locations.clear();
+                t.refresh_at = ms + 1000;
+                if t.symbols {
+                    unsafe {
+                        SymRefreshModuleList(t.handle.as_raw_handle());
+                    }
+                }
+            }
+            for ip in t.sample().into_iter().filter(|v| *v != 0).take(16) {
+                if let Some(key) = t.locations.get(&ip)
+                    && let Some(count) = self.counts.get_mut(key)
+                {
+                    *count += 1;
+                    continue;
+                }
+                let key = format!("{name} · {}", t.location(ip));
+                if t.locations.len() < 1024 {
+                    t.locations.insert(ip, key.clone());
+                }
+                if let Some(count) = self.counts.get_mut(&key) {
+                    *count += 1;
+                } else if self.counts.len() < 4096 {
+                    self.counts.insert(key, 1);
                 }
             }
             t.memory(process.bytes, ms, name, &mut self.regions);

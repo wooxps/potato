@@ -65,14 +65,24 @@ impl Signature {
         if data.len() < 32 || (!data.contains(&0) && std::str::from_utf8(data).is_ok()) {
             return None;
         }
+        Some(Self::from_bytes(data))
+    }
+
+    pub fn from_bytes(data: &[u8]) -> Self {
         let bytes = data.len() as u64;
+        if bytes < 32 {
+            return Self {
+                bytes,
+                regions: vec![],
+            };
+        }
         let regions = (0..8)
             .map(|i| {
                 let (start, width) = window(bytes, i);
                 Some(hash(&data[start as usize..(start + width) as usize]))
             })
             .collect();
-        Some(Self { bytes, regions })
+        Self { bytes, regions }
     }
 
     pub fn learn<'a>(samples: impl Iterator<Item = Option<&'a Self>>) -> Option<Self> {

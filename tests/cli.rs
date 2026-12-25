@@ -1329,3 +1329,29 @@ fn paced_windows_path_reads_without_a_service() {
     let r = exec(&d, &["test", "--memory", "128"], 0);
     assert!(r["workloads"][0]["current"]["elapsed_ms"].as_u64().unwrap() >= 120);
 }
+
+#[test]
+fn relative_and_overlapping_freeze_patterns_pin_inputs_once() {
+    let d = suite("export", "stdout='ignore'");
+    let root = d.path();
+    fs::create_dir(root.join("data")).unwrap();
+    fs::write(root.join("data/a"), b"test").unwrap();
+    fs::write(root.join("other"), b"unrelated").unwrap();
+    let path = root.join("potato.toml");
+    fs::write(
+        &path,
+        fs::read_to_string(&path).unwrap().replace(
+            "freeze=[\"fixture\"]",
+            "freeze=['./fixture','./data/*','data/a']\n",
+        ),
+    )
+    .unwrap();
+    let baseline = exec(&d, &["baseline", "--memory", "128"], 0);
+    let files = baseline["frozen"]["files"].as_object().unwrap();
+    assert_eq!(files.len(), 2);
+    assert!(files.contains_key("fixture") && files.contains_key("data/a"));
+    fs::write(root.join("other"), "changed").unwrap();
+    exec(&d, &["test", "--memory", "128"], 0);
+    fs::write(root.join("data/a"), "changed").unwrap();
+    exec(&d, &["test", "--memory", "128"], 2);
+}

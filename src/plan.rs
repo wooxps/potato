@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
-use globset::Glob;
+use globset::{Glob, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -258,77 +258,109 @@ impl Plan {
     // Pin the tests and their inputs. The program under test can change.
     pub fn frozen(&self) -> Result<Frozen> {
         let mut paths = BTreeMap::new();
-        let mut patterns = self.freeze.clone();
+        let mut pin = |path: &Path| -> Result<()> {
+            if let std::collections::btree_map::Entry::Vacant(slot) = paths.entry(normal(path)) {
+                slot.insert(hash_file(path)?);
+            }
+            Ok(())
+        };
         for w in &self.workload {
             for arg in &w.verify {
-                let p = Path::new(arg);
-                if relative(p) && p.is_file() {
-                    paths.insert(normal(p), hash_file(p)?);
+                let path = Path::new(arg);
+                if relative(path) && path.is_file() {
+                    pin(path)?;
                 }
             }
-            if let Some(path) = w.conditions.as_ref().and_then(|c| c.http_file.as_ref()) {
-                let p = Path::new(path);
-                paths.insert(normal(p), hash_file(p)?);
+            if let Some(input) = w.conditions.as_ref().and_then(|c| c.http_file.as_ref()) {
+                pin(Path::new(input))?;
             }
-            if let Some(path) = &w.stdin {
-                let p = Path::new(path);
-                paths.insert(normal(p), hash_file(p)?);
+            if let Some(input) = &w.stdin {
+                pin(Path::new(input))?;
+            }
+        }
+
+        // Generated suites usually list individual fixtures. Only globs need a tree walk.
+        let mut builder = GlobSetBuilder::new();
+        let mut patterns = Vec::new();
+        let mut selected = BTreeMap::new();
+        for raw in &self.freeze {
+            ensure!(
+                relative(Path::new(raw)),
+                "Freeze paths must be project-relative"
+            );
+            #[cfg(windows)]
+            let cleaned = raw.replace('\\', "/");
+            #[cfg(not(windows))]
+            let cleaned = raw;
+            let pattern = cleaned.trim_start_matches("./");
+            ensure!(
+                relative(Path::new(pattern)),
+                "Freeze paths must be project-relative"
+            );
+            if pattern.contains(['*', '?', '[', '{', '\\']) {
+                builder.add(Glob::new(pattern)?);
+                patterns.push(raw);
+            } else {
+                let path = Path::new(pattern);
+                let mut current = PathBuf::new();
+                for component in path.components() {
+                    current.push(component);
+                    ensure!(
+                        !excluded(&current)
+                            && current
+                                .symlink_metadata()
+                                .is_ok_and(|m| crate::outputs::regular(&m)),
+                        "No files matched freeze pattern {raw}"
+                    );
+                }
+                ensure!(path.is_file(), "No files matched freeze pattern {raw}");
+                selected.insert(normal(path), path.to_owned());
             }
         }
         if !patterns.is_empty() {
-            let mut globs = Vec::new();
-            for pattern in patterns.drain(..) {
-                ensure!(
-                    relative(Path::new(&pattern)),
-                    "Freeze paths must be project-relative"
-                );
-                globs.push((Glob::new(&pattern)?.compile_matcher(), pattern, false));
-            }
+            let matcher = builder.build()?;
+            let mut seen = vec![false; patterns.len()];
+            let mut matches = Vec::new();
             let entries = WalkDir::new(".")
                 .follow_links(false)
                 .into_iter()
-                .filter_entry(|e| {
-                    e.depth() == 0
-                        || !matches!(
-                            e.file_name().to_str(),
-                            Some(
-                                ".git"
-                                    | ".potato"
-                                    | "target"
-                                    | "node_modules"
-                                    | ".venv"
-                                    | "__pycache__"
-                            )
-                        )
-                });
-            let mut total = 0;
+                .filter_entry(|e| !excluded(e.path()));
             for entry in entries {
                 let entry = entry?;
                 if !entry.file_type().is_file() {
                     continue;
                 }
-                let p = entry.path().strip_prefix(".")?;
-                let name = normal(p);
-                let mut matched = false;
-                for (g, _, seen) in &mut globs {
-                    if g.is_match(&name) {
-                        *seen = true;
-                        matched = true;
+                let path = entry.path().strip_prefix(".")?;
+                let name = normal(path);
+                matcher.matches_into(&name, &mut matches);
+                if !matches.is_empty() {
+                    for &i in &matches {
+                        seen[i] = true;
                     }
-                }
-                if matched {
-                    total += entry.metadata()?.len();
+                    selected.insert(name, path.to_owned());
                     ensure!(
-                        paths.len() < 10000 && total <= 512 * MIB,
+                        selected.len() <= 10000,
                         "Freeze scope too large. Narrow the patterns."
                     );
-                    paths.insert(name, hash_file(p)?);
                 }
             }
-            for (_, pattern, seen) in globs {
-                ensure!(seen, "No files matched freeze pattern {pattern}");
+            for (raw, found) in patterns.iter().zip(seen) {
+                ensure!(found, "No files matched freeze pattern {raw}");
             }
         }
+        let mut total = 0u64;
+        for path in selected.values() {
+            total = total.saturating_add(path.metadata()?.len());
+            ensure!(
+                total <= 512 * MIB,
+                "Freeze scope too large. Narrow the patterns."
+            );
+            pin(path)?;
+        }
+        ensure!(
+            paths.len() <= 10000,
+            "Freeze scope too large. Narrow the patterns."
+        );
         let definition = self.definition()?;
         let digest = hash(&serde_json::to_vec(&(&definition, &paths))?);
         Ok(Frozen {
@@ -343,6 +375,12 @@ pub fn relative(p: &Path) -> bool {
     !p.as_os_str().is_empty()
         && p.components()
             .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+}
+fn excluded(path: &Path) -> bool {
+    matches!(
+        path.file_name().and_then(|n| n.to_str()),
+        Some(".git" | ".potato" | "target" | "node_modules" | ".venv" | "__pycache__")
+    )
 }
 fn normal(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
