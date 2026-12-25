@@ -51,7 +51,7 @@ fn ticks(t: FILETIME) -> u64 {
 }
 
 impl Target {
-    fn open(pid: u32, job: &Job) -> Option<Self> {
+    fn open(pid: u32, job: &Job, ms: u64) -> Option<Self> {
         // Restrict snapshots to the active workload even if a PID has been recycled.
         unsafe {
             let raw = OpenProcess(
@@ -88,7 +88,8 @@ impl Target {
                 handle,
                 symbols,
                 locations: HashMap::new(),
-                refresh_at: 1000,
+                // The first snapshot can precede the Windows loader.
+                refresh_at: ms + 20,
                 ticks: HashMap::new(),
                 sizes: HashMap::new(),
                 last_bytes: None,
@@ -283,7 +284,7 @@ impl Sampler {
             if let std::collections::hash_map::Entry::Vacant(entry) =
                 self.processes.entry(process.pid)
             {
-                let Some(t) = Target::open(process.pid, job) else {
+                let Some(t) = Target::open(process.pid, job, ms) else {
                     continue;
                 };
                 entry.insert(t);
